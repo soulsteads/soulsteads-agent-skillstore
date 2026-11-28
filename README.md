@@ -8,7 +8,7 @@ nor a model account is required.
 Just want backups? [Tracking-only mode](docs/usage.md#tracking-only-mode)
 keeps a private history of your skills without a registry or review workflow.
 
-[Quickstart](#quickstart) · [Operator guide](docs/usage.md) · [Tested harnesses](docs/support.md#native-discovery)
+[Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md) · [Operator guide](docs/usage.md) · [Tested harnesses](docs/support.md#native-discovery)
 
 **Source preview:** Tested on Linux. macOS qualification is pending; Windows
 is not supported. No tagged release yet.
