@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; font: 1rem/1.55 system-ui, sans-serif; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 45rem; margin: 2rem auto; padding: 0 1.25rem; }
+h1 { margin: 0; font-size: 2.6rem; line-height: 1.1; }
+.eyebrow { text-transform: uppercase; letter-spacing: .12em; font-size: .8rem; font-weight: 700; }
+form, li { border: 1px solid GrayText; border-radius: .65rem; padding: 1rem; }
+label { display: block; font-weight: 650; }
+input { box-sizing: border-box; width: 100%; padding: .6rem; margin-top: .3rem; }
+input, button { font: inherit; }
+#token-help { font-size: .9rem; margin: .3rem 0 1rem; }
+.actions { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: .55rem; }
+button { padding: .4rem .65rem; }
+ul { list-style: none; padding: 0; }
+li { margin-block: .6rem; overflow-wrap: anywhere; }
+li h2 { font-size: 1.15rem; margin: 0; }
+li p { margin: .25rem 0 0; white-space: pre-wrap; }

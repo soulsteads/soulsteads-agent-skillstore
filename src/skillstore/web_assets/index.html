@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skillstore</title>
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">Soulsteads</p>
+    <h1>Skillstore</h1>
+    <p>Browse and search the reviewed skills in this registry.</p>
+    <noscript><p>Enable JavaScript to browse the catalog.</p></noscript>
+    <form id="search">
+      <label for="token">Skillstore access token</label>
+      <input id="token" type="password" autocomplete="off" required aria-describedby="token-help">
+      <p id="token-help">Use a read-only token. This page does not save it.</p>
+      <label for="query">Search by name or description</label>
+      <input id="query" type="search" placeholder="Leave blank to browse all skills">
+      <div class="actions">
+        <button id="submit" type="submit" disabled>Search catalog</button>
+        <button id="clear" type="button" disabled>Clear token and results</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+    <ul id="results" aria-label="Skills"></ul>
+  </main>
+</body>
+</html>
