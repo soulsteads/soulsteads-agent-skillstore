@@ -33,6 +33,15 @@ def test_browser_operator_visual_contract(tmp_path):
                     browser_api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
                     page.get_by_label('Include unreviewed').check()
                     page.get_by_role('button', name='Apply filters').click()
+                    disconnect = page.get_by_role('button', name='Disconnect', exact=True)
+                    assert disconnect.is_visible()
+                    assert disconnect.evaluate('button => button.getBoundingClientRect().right <= window.innerWidth')
+                    for _ in range(20):
+                        page.keyboard.press('Tab')
+                        if disconnect.evaluate('button => button === document.activeElement'):
+                            break
+                    else:
+                        pytest.fail('Disconnect is not reachable by keyboard')
                     page.get_by_role('button', name='View skill').click()
                     browser_api.expect(page.locator('#detail-title')).to_have_text('sample-skill')
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
