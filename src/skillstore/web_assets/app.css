@@ -134,7 +134,7 @@ pre {
   overflow: auto;
 }
 @media (max-width: 420px) {
-  header { padding-inline: 1rem; }
+  header { padding-inline: 1rem; flex-wrap: wrap; }
   main { width: min(100% - 1.25rem, 72rem); margin-top: 1.25rem; }
   .panel, dialog { padding: 1rem; }
   nav { width: 100%; }
