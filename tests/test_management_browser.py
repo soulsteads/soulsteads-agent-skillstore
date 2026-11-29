@@ -8,6 +8,46 @@ from skillstore.server import add_token, make_server
 from skillstore.store import LocalStore, make_actor
 
 
+def test_browser_operator_visual_contract(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    files = {'SKILL.md': (b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False)}
+    store.submit(pkg.pack(files), '1.0.0', make_actor('author'), {
+        'uri': 'https://example.org/skills.git', 'revision': 'test-revision',
+    })
+    reviewer = add_token(store.root, 'reviewer')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                for width in (320, 390, 1440):
+                    page = browser.new_page(viewport={'width': width, 'height': 844}, color_scheme='dark')
+                    page.set_default_timeout(5000)
+                    page.goto(f'http://127.0.0.1:{server.server_port}/')
+                    assert page.locator('header').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(20, 33, 58)'
+                    assert page.locator('body').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(245, 247, 251)'
+                    page.get_by_label('Skillstore access token').fill(reviewer)
+                    page.get_by_role('button', name='Connect', exact=True).click()
+                    browser_api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
+                    page.get_by_label('Include unreviewed').check()
+                    page.get_by_role('button', name='Apply filters').click()
+                    page.get_by_role('button', name='View skill').click()
+                    browser_api.expect(page.locator('#detail-title')).to_have_text('sample-skill')
+                    assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                    page.keyboard.press('Tab')
+                    page.keyboard.press('Shift+Tab')
+                    browser_api.expect(page.locator('#close')).to_be_focused()
+                    focus = page.locator('#close').evaluate("node => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineColor]; }")
+                    assert focus == ['solid', '3px', 'rgb(67, 56, 202)']
+                    page.close()
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def test_browser_review_and_withdraw(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
