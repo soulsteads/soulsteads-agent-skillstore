@@ -90,11 +90,16 @@ the normal CLI and private files, not `Environment=` values in the unit.
 
 ### Browse the registry in a browser
 
-Open the registry's HTTPS root URL and enter a read-only Skillstore access
-token. Leave the search field blank to browse all reviewed skills, or search
-by name or description. Use **Clear token and results** when you're done.
-The UI does not save the token in browser storage or offer write operations.
-The registry's existing RPC access policy is unchanged.
+Open the registry's HTTPS root URL and enter a Skillstore access token. Use
+**Catalog** to search skill names and descriptions, inspect versions, and
+compare releases. Use **Proposals** to see open submissions and inspect diffs,
+**Activity** to see recent registry events, and **Registry** to verify the store.
+
+The server enforces the same permissions as the CLI. Reviewers can approve or
+reject pending releases, accept or reject proposals, and withdraw reviewed
+releases. Each action requires explicit confirmation. Use the CLI to submit
+packages or proposals and manage access tokens. The UI keeps the token in
+memory only; select **Disconnect** to clear it and the displayed data.
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
 for `/`, `/ui/app.js`, and `/ui/app.css` to the registry alongside the existing
