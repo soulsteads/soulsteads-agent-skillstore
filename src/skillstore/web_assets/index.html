@@ -8,24 +8,31 @@
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
+  <header><div class="brand"><span class="mark" aria-hidden="true">S</span><div><small>SOULSTEADS</small><h1>Skillstore</h1></div></div><button id="disconnect" hidden>Disconnect</button></header>
   <main>
-    <p class="eyebrow">Soulsteads</p>
-    <h1>Skillstore</h1>
-    <p>Browse and search the reviewed skills in this registry.</p>
-    <noscript><p>Enable JavaScript to browse the catalog.</p></noscript>
-    <form id="search">
-      <label for="token">Skillstore access token</label>
-      <input id="token" type="password" autocomplete="off" required aria-describedby="token-help">
-      <p id="token-help">Use a read-only token. This page does not save it.</p>
-      <label for="query">Search by name or description</label>
-      <input id="query" type="search" placeholder="Leave blank to browse all skills">
-      <div class="actions">
-        <button id="submit" type="submit" disabled>Search catalog</button>
-        <button id="clear" type="button" disabled>Clear token and results</button>
-      </div>
-    </form>
+    <section id="connect-panel" class="panel welcome">
+      <h2>Connect to your registry</h2>
+      <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
+      <form id="connect">
+        <label for="token">Skillstore access token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button id="submit" type="submit" disabled>Connect</button>
+      </form>
+      <noscript><p>JavaScript is required to manage the registry.</p></noscript>
+    </section>
+    <nav id="tabs" aria-label="Registry sections" hidden>
+      <button data-section="catalog" aria-pressed="true">Catalog</button>
+      <button data-section="proposals" aria-pressed="false">Proposals</button>
+      <button data-section="activity" aria-pressed="false">Activity</button>
+      <button data-section="registry" aria-pressed="false">Registry</button>
+    </nav>
     <p id="status" role="status"></p>
-    <ul id="results" aria-label="Skills"></ul>
+    <section id="view" aria-label="Registry content"></section>
   </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-header"><h2 id="detail-title"></h2><button type="button" id="close">Close</button></div>
+    <div id="detail-content"></div>
+    <p id="detail-status" role="status"></p>
+  </dialog>
 </body>
 </html>
