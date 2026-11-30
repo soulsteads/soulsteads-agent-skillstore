@@ -1,4 +1,4 @@
-"""Stateless MCP Streamable HTTP for the reviewed registry catalog only."""
+"""Stateless MCP Streamable HTTP for the read-only, reviewed registry."""
 
 import base64
 import binascii
@@ -7,7 +7,7 @@ import re
 import sys
 from http.server import ThreadingHTTPServer
 
-from . import __version__
+from . import __version__, mcp_skills
 from .errors import NotFound, NotReviewed, PermissionDenied, SkillstoreError, UsageError
 from .mcp import TOOLS, initialize_result, tool_result, validate_arguments
 from .package import MAX_NAME, NAME_RE, parse_version
@@ -108,8 +108,9 @@ def _transport_version(headers, request):
     try:
         if _header(headers, 'Mcp-Method') != request.get('method'):
             raise ValueError('method mismatch')
-        if request.get('method') == 'tools/call':
-            if _header(headers, 'Mcp-Name', encoded=True) != params.get('name'):
+        name_field = {'tools/call': 'name', 'resources/read': 'uri'}.get(request['method'])
+        if name_field is not None:
+            if _header(headers, 'Mcp-Name', encoded=True) != params.get(name_field):
                 raise ValueError('name mismatch')
     except ValueError:
         return None, rpc_error(-32020, 'MCP request headers do not match the body', _request_id(request))
@@ -123,7 +124,7 @@ def rpc_error(code, message, request_id=None, data=None):
     return {'jsonrpc': '2.0', 'id': request_id, 'error': error}
 
 
-def rpc_reply(store, request, *, modern=False):
+def rpc_reply(store, request, *, modern=False, skills=False):
     if not isinstance(request, dict) or request.get('jsonrpc') != '2.0':
         return 400, rpc_error(-32600, 'invalid request')
     method = request.get('method')
@@ -141,10 +142,22 @@ def rpc_reply(store, request, *, modern=False):
     if not isinstance(params, dict):
         return 200, rpc_error(-32602, 'params must be an object', request_id)
     if modern and method == 'server/discover':
+        capabilities = {'tools': {}}
+        if skills:
+            capabilities.update(resources={}, extensions={mcp_skills.EXTENSION: {}})
         result = _modern_result({
             'supportedVersions': list(PROTOCOL_VERSIONS),
-            'capabilities': {'tools': {}},
+            'capabilities': capabilities,
         }, cacheable=True)
+    elif modern and skills and method in mcp_skills.METHODS:
+        try:
+            result = _modern_result(mcp_skills.call(store, method, params))
+        except (NotFound, NotReviewed, UsageError):
+            data = {'uri': params['uri']} if method == 'resources/read' else None
+            return 200, rpc_error(-32602, 'skill, resource or cursor not available', request_id, data=data)
+        except (SkillstoreError, OSError, ValueError, TypeError, KeyError, RecursionError):
+            return 200, rpc_error(-32603, 'skill content unavailable', request_id)
+        result.update(ttlMs=0, cacheScope='private')
     elif method == 'initialize' and not modern:
         version = params.get('protocolVersion')
         result = initialize_result(version if version in LEGACY_PROTOCOL_VERSIONS else LEGACY_PROTOCOL_VERSIONS[0])
@@ -247,7 +260,7 @@ class MCPHandler(Handler):
             if error is not None:
                 self._send(400, error)
                 return
-            status, result = rpc_reply(self.store, request, modern=modern)
+            status, result = rpc_reply(self.store, request, modern=modern, skills=self.skills)
             if result is None:
                 self._empty(status)
             else:
@@ -258,13 +271,13 @@ class MCPHandler(Handler):
             self._empty(500)
 
 
-def make_server(store, port):
-    handler = type('BoundMCPHandler', (MCPHandler,), {'store': store})
+def make_server(store, port, *, skills=False):
+    handler = type('BoundMCPHandler', (MCPHandler,), {'store': store, 'skills': skills})
     return ThreadingHTTPServer(('127.0.0.1', port), handler)
 
 
-def serve(store, port):
-    with make_server(store, port) as httpd:
+def serve(store, port, *, skills=False):
+    with make_server(store, port, skills=skills) as httpd:
         sys.stderr.write(f'skillstore MCP listening on http://127.0.0.1:{httpd.server_port}/mcp\n')
         try:
             httpd.serve_forever()
