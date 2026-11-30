@@ -5,13 +5,23 @@ skill across projects or harnesses, see exactly what was approved, and choose
 when to update. Run it locally or serve a shared registry. Neither Agent Home
 nor a model account is required.
 
-Just want backups? [Tracking-only mode](docs/usage.md#tracking-only-mode)
-keeps a private history of your skills without a registry or review workflow.
+**Early release:** [v0.2.0](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.2.0)
+provides a Python wheel and source distribution. Follow the
+[tagged quickstart](https://github.com/soulsteads/soulsteads-agent-skillstore/blob/v0.2.0/README.md#quickstart)
+for that version. Skillstore is tested on Linux; macOS qualification is pending
+and Windows is not supported.
 
-[Quickstart](#quickstart) · [Architecture](docs/ARCHITECTURE.md) · [Operator guide](docs/usage.md) · [Tested harnesses](docs/support.md#native-discovery)
+## Start here
 
-**Source preview:** Tested on Linux. macOS qualification is pending; Windows
-is not supported. No tagged release yet.
+- **Install a reviewed skill:** Follow the [local quickstart](#quickstart) to
+  review, install, and recover a sample without changing your harness setup.
+- **Share a registry:** Read the [shared registry guide](docs/usage.md#shared-registries)
+  for access and reviewer setup. The [browser dashboard](docs/usage.md#browse-the-registry-in-a-browser)
+  is available on `main` and is not included in v0.2.0.
+- **Back up skills privately:** Use [tracking-only mode](docs/usage.md#tracking-only-mode)
+  without setting up a registry or review workflow.
+
+[Architecture](docs/ARCHITECTURE.md) · [Operator guide](docs/usage.md) · [Tested harnesses](docs/support.md#native-discovery)
 
 ## What it does
 
