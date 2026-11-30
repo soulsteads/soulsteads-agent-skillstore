@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 import os
 from http.client import HTTPConnection
@@ -17,18 +18,22 @@ from skillstore.store import LocalStore, make_actor
 def registry(tmp_path):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     for name, version in [('example', '1.0.0'), ('example', '1.1.0'), ('draft', '1.0.0')]:
-        package = pkg.pack({'SKILL.md': (f'---\nname: {name}\ndescription: Fixture skill.\n---\nFixture.\n'.encode(), False)})
+        package = pkg.pack({
+            'SKILL.md': (f'---\nname: {name}\ndescription: Fixture skill.\nlicense: Apache-2.0\n---\nRead references/guide.md.\n'.encode(), False),
+            'references/guide.md': (f'Guide for {version}.\n'.encode(), False),
+            'assets/sample.bin': (b'\xff\x00', False),
+        })
         store.submit(package, version, make_actor('author'))
     store.review('example', '1.0.0', 'approve', make_actor('reviewer'), 'Reviewed fixture')
     return store
 
 
 @pytest.fixture
-def http(registry):
+def http(registry, request):
     from skillstore.mcp_http import make_server
 
     token = add_token(registry.root, 'client', 'agent')
-    with make_server(registry, 0) as server:
+    with make_server(registry, 0, skills=getattr(request, 'param', False)) as server:
         assert server.server_address[0] == '127.0.0.1'
         thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
         thread.start()
@@ -80,11 +85,135 @@ def request(port, token, payload=None, *, headers=None, verb='POST', path='/mcp'
         conn.close()
 
 
+@pytest.mark.parametrize('http', [True], indirect=True)
+def test_opt_in_skills_serve_exact_reviewed_files(http, registry):
+    port, token = http
+    audit = registry.audit()
+
+    def call(method, **params):
+        headers = modern_headers(method, params)
+        if method == 'resources/read':
+            headers['Mcp-Name'] = params['uri']
+        return request(port, token, modern_rpc(method, params), headers=headers)
+
+    discovery = call('server/discover')[2]['result']
+    assert discovery['capabilities'] == {
+        'tools': {}, 'resources': {}, 'extensions': {'io.modelcontextprotocol/skills': {}},
+    }
+    status, _, message = call('skills/list')
+    assert status == 200
+    listing = message['result']
+    assert (listing['resultType'], listing['ttlMs'], listing['cacheScope']) == ('complete', 0, 'private')
+    skill, = listing['skills']
+    assert skill['uri'] == 'skill://versions/1.0.0/example/SKILL.md'
+    assert skill['frontmatter'] == {'name': 'example', 'description': 'Fixture skill.', 'license': 'Apache-2.0'}
+    assert call('skills/get', uri=skill['uri'])[2]['result']['skill'] == skill
+    available = call('resources/list')[2]['result']['resources']
+    assert {item['uri'] for item in available} == {item['uri'] for item in skill['resources']}
+    root = next(item for item in available if item['uri'] == skill['uri'])
+    assert (root['name'], root['mimeType']) == ('example', 'text/markdown')
+
+    expected = pkg.unpack(registry.package('example', '1.0.0'))
+    assert len(skill['resources']) == len(expected)
+    for item in skill['resources']:
+        prefix = skill['uri'].removesuffix('SKILL.md')
+        data = expected[item['uri'].removeprefix(prefix)][0]
+        assert item['size'] == len(data)
+        assert item['digest'] == 'sha256:' + sha256(data).hexdigest()
+        status, _, message = call('resources/read', uri=item['uri'])
+        assert status == 200
+        content, = message['result']['contents']
+        assert content['uri'] == item['uri']
+        if data == b'\xff\x00':
+            assert content['blob'] == '/wA='
+        else:
+            assert content['text'].encode() == data
+    assert registry.audit() == audit
+
+
 def test_cli_exposes_a_dedicated_listener_command():
     from skillstore.cli import parser
 
     args = parser().parse_args(['--store', '/registry', 'serve-mcp', '--port', '9876'])
     assert (args.command, args.port) == ('serve-mcp', 9876)
+    assert not args.skills
+    assert parser().parse_args(['serve-mcp', '--skills']).skills
+
+
+@pytest.mark.parametrize('http', [True], indirect=True)
+def test_skill_resources_enforce_review_and_per_request_access(http, registry):
+    port, token = http
+    uri = 'skill://versions/1.0.0/example/references/guide.md'
+
+    def read(uri, bearer=token, header=None):
+        method = 'resources/read'
+        headers = {**modern_headers(method), 'Mcp-Name': uri if header is None else header}
+        return request(port, bearer, modern_rpc(method, {'uri': uri}), headers=headers)
+
+    assert 'contents' in read(uri)[2]['result']
+    assert read(uri, None)[0] == 401
+    assert read(uri, header='skill://other/SKILL.md')[2]['error']['code'] == -32020
+    for blocked in (
+        'skill://versions/1.1.0/example/references/guide.md',
+        'skill://versions/1.0.0/draft/SKILL.md',
+        'skill://versions/1.0.0/example/%2e%2e/SKILL.md',
+        'skill://versions/1.0.0/example/references%2Fguide.md',
+        'file:///not-a-skill.md',
+    ):
+        assert read(blocked)[2]['error']['code'] == -32602
+    registry.withdraw('example', '1.0.0', make_actor('reviewer'), 'Withdraw the fixture')
+    assert read(uri)[2]['error']['code'] == -32602
+    assert revoke_tokens(registry.root, 'client') == 1
+    assert read(uri)[0] == 401
+
+
+@pytest.mark.parametrize('http', [True], indirect=True)
+def test_skill_manifest_and_resource_remain_version_bound(http, registry):
+    port, token = http
+    old_uri = 'skill://versions/1.0.0/example/SKILL.md'
+
+    def call(method, **params):
+        headers = modern_headers(method, params)
+        if method == 'resources/read':
+            headers['Mcp-Name'] = params['uri']
+        return request(port, token, modern_rpc(method, params), headers=headers)[2]
+
+    old = call('skills/get', uri=old_uri)['result']['skill']
+    registry.review('example', '1.1.0', 'approve', make_actor('reviewer'), 'Second release')
+    latest, = call('skills/list')['result']['skills']
+    assert latest['uri'] == 'skill://versions/1.1.0/example/SKILL.md'
+    assert call('skills/get', uri=old_uri)['result']['skill'] == old
+    guide = old_uri.replace('SKILL.md', 'references/guide.md')
+    assert call('resources/read', uri=guide)['result']['contents'][0]['text'] == 'Guide for 1.0.0.\n'
+    expected = {item['uri'] for entry in (old, latest) for item in entry['resources']}
+    for minor in range(2, 5):
+        version = f'1.{minor}.0'
+        registry.submit(registry.package('example', '1.1.0'), version, make_actor('author'))
+        registry.review('example', version, 'approve', make_actor('reviewer'), 'Reviewed fixture')
+        expected.update(uri.replace('/1.1.0/', f'/{version}/') for uri in {i['uri'] for i in latest['resources']})
+    first = call('resources/list')['result']
+    assert len(first['resources']) == 12
+    second = call('resources/list', cursor=first['nextCursor'])['result']
+    assert 'nextCursor' not in second
+    first_uris = {item['uri'] for item in first['resources']}
+    second_uris = {item['uri'] for item in second['resources']}
+    assert not first_uris & second_uris
+    assert first_uris | second_uris == expected
+    assert call('resources/list', cursor='invalid')['error']['code'] == -32602
+    registry.withdraw('example', '1.4.0', make_actor('reviewer'), 'Withdraw fixture')
+    after_withdrawal = call('resources/list')['result']
+    assert 'nextCursor' not in after_withdrawal
+    assert {i['uri'] for i in after_withdrawal['resources']} == {u for u in expected if '/1.4.0/' not in u}
+    path = registry.root / 'skills/example/versions/1.0.0/package/references/guide.md'
+    path.write_bytes(b'Not the reviewed bytes.\n')
+    assert call('resources/read', uri=guide)['error']['code'] == -32603
+
+
+def test_skills_unsupported_when_opt_in_is_absent(http):
+    port, token = http
+    method = 'skills/list'
+    status, _, message = request(port, token, modern_rpc(method), headers=modern_headers(method))
+    assert status == 404 and message['error']['code'] == -32601
 
 
 def test_stateless_handshake_and_reviewed_only_catalog(http, registry):
