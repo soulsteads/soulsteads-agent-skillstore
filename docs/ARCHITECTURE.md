@@ -6,6 +6,26 @@ directory. It is not an agent runtime: copying a skill does not execute it,
 change harness configuration, or grant permissions. A registry is optional;
 tracking-only snapshots provide private history without publication or review.
 
+## Three separate authority paths
+
+Skillstore deliberately keeps three paths apart:
+
+1. **Registry release:** a contributor submits validated package bytes and an
+   independently authorized reviewer approves that exact digest. Review makes a
+   release eligible for adoption; it does not change any skills directory.
+2. **Locally managed target:** an operator selects one exact reviewed version
+   and asks one target to adopt it. The target's receipt, retained trees, lock,
+   session registrations, and transaction record govern update and rollback.
+3. **Tracking-only backup:** a tree owner archives a selected skills tree and
+   restores it only into a new recovery directory. It has no registry, reviewer,
+   publication, or live-target merge step.
+
+The same words—"backup" and "recovery"—therefore describe different objects.
+Managed rollback restores a retained, locally installed version; tracking and
+Hermes backups stage files for inspection; registry recovery repairs metadata.
+The operator procedures live in [usage](usage.md), while [support](support.md)
+records tested runtime and release-gate scope.
+
 ## Main components
 
 ```mermaid
@@ -36,10 +56,12 @@ beside that root (normally `.skillstore-<target name>`), not inside a harness
 configuration file. That state contains receipts, retained prior trees,
 registered sessions, a lock, and, when needed, a transaction record. Before a
 replacement, Skillstore refuses unmanaged directories, local byte changes, or
-active registered sessions. Updates, uninstalls, and rollbacks use staged trees
-and retained snapshots so an interrupted operation can be recovered instead of
-silently overwritten. `status` reports provenance and local cleanliness; it may
-complete a pending target transaction.
+active registered sessions. The registrations are cooperation locks, not process
+discovery: an operator must stop a lost consumer before ending a stale
+registration. Updates, uninstalls, and rollbacks use staged trees and retained
+snapshots so an interrupted operation can be recovered instead of silently
+overwritten. `status` reports provenance and local cleanliness; it may complete
+a pending target transaction after checking the target state.
 
 `targets.py` maps an explicit harness, scope, and existing root to a known
 skills directory for Codex, Claude Code, Hermes, OpenClaw, OpenCode, Pi, and
@@ -83,7 +105,10 @@ submitter and binds to the exact digest. Adoption is also explicit: the
 operator previews an exact reviewed version, then installs it into one target.
 There is no automatic update service. A later rollback restores a locally
 retained version without contacting the registry, but still refuses local
-changes or active registered sessions.
+changes or active registered sessions. A pending target transaction is recovered
+at the target; a pending registry metadata transaction is recovered when the
+store is opened. Neither process turns a failed operation into proof that no
+bytes changed.
 
 Tracking-only mode follows a different path. It archives a selected skills tree
 into an owner-private snapshot directory and restores only to a new recovery

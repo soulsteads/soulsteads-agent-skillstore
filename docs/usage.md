@@ -3,6 +3,23 @@
 Start with the [quickstart](../README.md#quickstart) for a disposable local
 registry and a first install. For tested versions, see [support](support.md).
 
+## Choose the workflow before running a command
+
+Skillstore has three intentionally separate operator paths. Choose one based on
+the authority you need; a backup is not a release, and a registry release is
+not an automatic local update.
+
+| Need | Use | Who decides / where recovery happens |
+| --- | --- | --- |
+| Share a package as an installable release | Registry submit, independent review, then exact-version preview/install | An authorized reviewer approves the exact digest; target recovery uses the local receipt, snapshots, and transaction record |
+| Replace a locally managed skill target | `preview`, `install`, `rollback`, or `uninstall` against that target | The operator selects the exact reviewed version; a registered session or local edits block replacement |
+| Keep private history of a skills tree | `tracking backup` and `tracking restore` | The tree owner controls snapshots; restore writes a new recovery directory and never publishes or merges into a live target |
+
+Use [tracked Agent Homes](#tracked-agent-homes) for a Home-owned import rather
+than generic target management. The architecture explains these boundaries;
+this guide carries the operator procedures, and [support](support.md) records
+the tested versions and qualification limits.
+
 ## Shared registries
 
 Directory access is a trusted local administration boundary: `--actor` is a
@@ -315,7 +332,10 @@ Use `soulsteads-skillstore tracking` when you want private history and recovery,
 shared catalog. Tracking does not use a registry, reviewers, Git, or the
 network. It can save unpublished skills, local edits, and supporting files.
 It never publishes snapshots or makes them eligible for a registry install.
-Publishing to a registry still requires review.
+Publishing to a registry is a separate submission and still requires review.
+Do not use a tracking snapshot as a managed-target rollback: tracking recovery
+creates a new directory for inspection, while rollback replaces one clean,
+owned managed target from its retained local snapshot.
 
 Make a dedicated owner-only snapshot directory and a separate private parent
 for recoveries. Use absolute paths and point `--skills-root` at the **skills
@@ -459,6 +479,23 @@ Revalidate native discovery and behavior before adoption.
 
 ## Updates, proposals, and sessions
 
+### Reviewed release and locally managed target update
+
+Keep registry review and target replacement as two decisions. A contributor
+submits a version or proposal; a different authorized reviewer inspects the
+content and approves the exact digest; then an operator previews and adopts an
+exact reviewed version in one selected target. No registry action polls, pushes,
+or installs a later version automatically.
+
+Before a target change, stop every real skill consumer, check `status`, and
+resolve any pending target transaction. `session-begin`/`session-end` add a
+separate registration guard for cooperating consumers; they do not discover an
+unregistered process. While any registration remains active, install, rollback,
+removal, and state migration are refused. After process loss, inspect the
+consumer and use `session-end` only once it is stopped. Keep local edits in a
+separate copy before an install or rollback; Skillstore refuses to overwrite
+them rather than guessing which bytes should win.
+
 Submit a new version, have a different authorized human reviewer approve it,
 then preview and install it selectively. `install` targets one exact version;
 there is no automatic update service. It refuses to overwrite unowned
@@ -552,6 +589,11 @@ never overwrites a live skill. To let the agent itself create backups, set
 
 ### Recover a managed target or registry
 
+This is different from [tracking-only recovery](#tracking-only-mode) and
+from a `backup-hermes` archive: it resumes a locally managed target operation
+or restores its retained target history. It does not obtain a newer registry
+release and it does not make an archive a reviewed package.
+
 `rollback NAME VERSION --target DIR` restores an earlier local snapshot, including
 its recorded provenance, without contacting the registry. Local edits still
 block replacement: preserve them first. History is retained, including the bad
@@ -569,7 +611,10 @@ verifies digests and completes that transaction. It refuses conflicting edits
 instead of deleting them. Do not manually delete the metadata or backups.
 Registry review/publication metadata uses a write-ahead journal and idempotent
 audit events. Reopening the store completes an interrupted metadata transaction.
-Any failed mutation may have taken effect: inspect before retrying.
+These are separate recovery domains: target `transaction.json` protects a
+selected local skills directory, while the store journal protects registry
+metadata. Any failed mutation in either domain may have taken effect: inspect
+the applicable target or store before retrying.
 
 `status` does not initialize an unused target. On an existing managed target it
 can complete an interrupted transaction. Stop clients and the registry server
