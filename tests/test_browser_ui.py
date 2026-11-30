@@ -14,14 +14,25 @@ def test_browser_routes_and_authentication():
         worker.start()
         conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
         try:
-            for path, content_type in [('/', 'text/html'), ('/ui/app.js', 'text/javascript'), ('/ui/app.css', 'text/css')]:
+            for path, content_type in [
+                ('/', 'text/html'),
+                ('/ui/app.js', 'text/javascript'),
+                ('/ui/app.css', 'text/css'),
+                ('/ui/favicon.svg', 'image/svg+xml'),
+            ]:
                 conn.request('GET', path)
                 response = conn.getresponse()
                 assert response.status == 200
                 assert response.getheader('Content-Type', '').startswith(content_type)
                 assert response.getheader('Cache-Control') == 'no-store'
                 assert "frame-ancestors 'none'" in response.getheader('Content-Security-Policy', '')
-                assert response.read()
+                body = response.read()
+                assert body
+                if path == '/':
+                    assert b'rel="icon" type="image/svg+xml" href="/ui/favicon.svg"' in body
+                    assert "img-src 'self'" in response.getheader('Content-Security-Policy', '')
+                elif path == '/ui/favicon.svg':
+                    assert body.startswith(b'<svg ')
             conn.request('GET', '/ui/unknown')
             assert conn.getresponse().status == 404
             conn.close()
