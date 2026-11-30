@@ -64,7 +64,10 @@ $('connect').addEventListener('submit', async (e) => {
   $('status').textContent = 'Connecting…';
   try {
     active.info = await rpc(active, 'info');
+    active.tracked = await rpc(active, 'tracked_access');
     if (session !== active) return;
+    document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
+    document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
     await navigate('catalog');
@@ -85,10 +88,15 @@ async function navigate(next) {
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
   const view = $('view'), status = $('status');
-  view.replaceChildren(el('h2', { catalog: 'Skill catalog', proposals: 'Proposal queue', activity: 'Activity', registry: 'Registry' }[next]));
+  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', proposals: 'Proposal queue', activity: 'Activity',
+    registry: 'Registry', tracked: 'Agent skills', 'tracked-review': 'Submitted skill versions' }[next]));
   status.textContent = '';
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.section === next));
-  if (next === 'catalog' || next === 'proposals') {
+  if (next === 'tracked') {
+    await trackedLibrary(view, status, active, current);
+  } else if (next === 'tracked-review') {
+    await trackedReview(view, status, active, current);
+  } else if (next === 'catalog' || next === 'proposals') {
     const catalog = next === 'catalog';
     const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
     const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
@@ -132,6 +140,179 @@ async function navigate(next) {
       finally { control.disabled = false; }
     }), output);
   }
+}
+
+async function downloadBundle(active, current, method, params, filename, status) {
+  try {
+    const bundle = await rpc(active, method, params);
+    if (!current()) return;
+    const bytes = Uint8Array.from(atob(bundle.package_b64), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/gzip' }));
+    const link = el('a');
+    link.href = url; link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { if (current()) status.textContent = error.message; }
+}
+
+// Tracked collection RPCs return up to 200 rows; a full page can be continued.
+const TRACKED_PAGE_SIZE = 200;
+async function trackedPages({ active, current, target, status, method, params = {}, cursor,
+  label, empty, render }) {
+  let next;
+  const more = button(label, () => load());
+  async function load() {
+    if (!current() || more.disabled) return;
+    more.disabled = true;
+    try {
+      const items = await rpc(active, method, { ...params, ...next });
+      if (!current()) return;
+      const page = document.createDocumentFragment();
+      if (!items.length && !next) page.append(el('p', empty));
+      for (const item of items) page.append(render(item));
+      target.insertBefore(page, more.parentNode === target ? more : null);
+      status.textContent = '';
+      if (items.length === TRACKED_PAGE_SIZE) {
+        next = cursor(items.at(-1));
+        if (!more.parentNode) target.append(more);
+      } else {
+        more.remove();
+      }
+    } catch (error) {
+      if (current()) {
+        status.textContent = error.message;
+        if (!more.parentNode) target.append(more);
+      }
+    } finally {
+      more.disabled = false;
+    }
+  }
+  await load();
+}
+
+async function trackedLibrary(view, status, active, current) {
+  let owner = active.owner, generation = 0;
+  if (active.tracked.operate) {
+    const select = el('form', null, 'toolbar panel');
+    const target = field(select, 'Agent ID', 'text', true);
+    target.maxLength = 128;
+    target.value = owner || '';
+    view.append(select);
+    select.append(el('button', 'Open agent library'));
+    select.addEventListener('submit', e => {
+      e.preventDefault();
+      if (active.writing) return;
+      active.owner = target.value.trim();
+      navigate('tracked');
+    });
+    try {
+      const owners = await rpc(active, 'tracked_owners');
+      if (!current()) return;
+      const options = el('datalist'); options.id = 'tracked-agent-ids';
+      for (const id of owners) { const o = el('option'); o.value = id; options.append(o); }
+      target.setAttribute('list', options.id);
+      select.append(options);
+    } catch (error) { if (current()) status.textContent = error.message; }
+    if (!owner || !current()) return;
+  }
+  const scope = owner ? { owner } : {};
+  const editor = el('form', null, 'panel action');
+  const archive = field(editor, 'Skill package (.tar.gz)', 'file', true);
+  archive.accept = '.tar.gz,.tgz';
+  const expected = field(editor, 'Current revision (0 for a new skill)', 'number', true);
+  expected.min = '0'; expected.value = '0';
+  const save = el('button', 'Save private revision');
+  const list = el('div', null, 'grid');
+  view.append(el('p', 'Save a new version without publishing it. Submit an exact revision for global review.'), editor, list);
+  editor.append(save);
+  const load = async () => {
+    const version = ++generation;
+    const owns = () => current() && version === generation;
+    list.replaceChildren();
+    await trackedPages({ active, current: owns, target: list, status, method: 'tracked_list', params: scope,
+      cursor: item => ({ after_name: item.name }), label: 'Load more skills', empty: 'No tracked skills yet.',
+      render: item => {
+        const card = el('article', null, 'panel card'), history = el('div');
+        let historyVersion = 0;
+        card.append(el('h3', item.name), el('p', item.description), el('p', `Revision ${item.revision}`),
+          button('Use current revision for update', () => { expected.value = item.revision; archive.focus(); }),
+          button('Show revisions', async () => {
+            const version = ++historyVersion;
+            const visible = () => owns() && version === historyVersion;
+            history.replaceChildren();
+            await trackedPages({ active, current: visible, target: history, status, method: 'tracked_history',
+              params: { ...scope, name: item.name }, cursor: row => ({ before_revision: row.revision }),
+              label: 'Load older revisions', empty: 'No revisions found.', render: r => {
+                const spec = { ...scope, name: r.name, revision: r.revision }, row = el('section', null, 'panel release');
+                row.append(el('h4', `Revision ${r.revision}`), el('p', `Saved by ${r.saved_by} · ${r.saved_at}`),
+                  button('Download revision', () => downloadBundle(active, visible, 'tracked_package', spec,
+                    `${r.name}-r${r.revision}.tar.gz`, status)));
+                action(row, 'Submit for global review', [['Global version', 'text', true]], async ([version]) => {
+                  if (!visible() || active.writing) return;
+                  active.writing = true;
+                  try {
+                    const result = await rpc(active, 'tracked_submit', { ...spec, version });
+                    if (visible()) status.textContent = `${r.name} ${version}: ${result.status}.`;
+                  } catch (error) { if (visible()) status.textContent = error.message; }
+                  finally { active.writing = false; }
+                });
+                return row;
+              },
+            });
+          }), history);
+        return card;
+      },
+    });
+  };
+  editor.addEventListener('submit', async e => {
+    e.preventDefault();
+    const file = archive.files[0], base = expected.valueAsNumber;
+    if (!file || active.writing || !Number.isSafeInteger(base) || base < 0) return;
+    if (file.size > 24 * 1024 * 1024) { status.textContent = 'Package too large (24 MiB maximum).'; return; }
+    save.disabled = active.writing = true;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!current()) return;
+      const chunks = [];
+      // Multiple of three so interior chunks do not have Base64 padding.
+      for (let i = 0; i < bytes.length; i += 12288) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 12288))));
+      const result = await rpc(active, 'tracked_save', { ...scope, package_b64: chunks.join(''), expected_revision: base });
+      if (current()) {
+        editor.reset();
+        await load();
+        if (current()) status.textContent = `Saved ${result.name}, revision ${result.revision}.`;
+      }
+    } catch (error) { if (current()) status.textContent = error.message; }
+    finally { save.disabled = active.writing = false; }
+  });
+  await load();
+}
+
+async function trackedReview(view, status, active, current) {
+  await trackedPages({ active, current, target: view, status, method: 'tracked_reviews',
+    cursor: item => ({ after_id: item.id }), label: 'Load more submissions', empty: 'No agent revisions awaiting review.',
+    render: item => {
+      const row = el('article', null, 'panel card'), ref = { id: item.id };
+      row.append(el('h3', `${item.name} ${item.version}`),
+        el('p', `${item.owner} · revision ${item.revision} · submitted by ${item.submitted_by}`),
+        el('p', `Digest: ${item.digest}`),
+        button('Download submitted version', () => downloadBundle(active, current, 'tracked_review_package', ref,
+          `${item.name}-${item.version}.tar.gz`, status)));
+      for (const decision of ['approve', 'reject']) {
+        action(row, decision === 'approve' ? 'Approve and publish globally' : 'Reject submitted version',
+          [['Review note', 'textarea']], async ([note]) => {
+            if (!current() || active.writing) return;
+            active.writing = true;
+            try {
+              await rpc(active, 'tracked_decide', { ...ref, decision, note });
+              if (current()) await navigate('tracked-review');
+            } catch (error) { if (current()) status.textContent = error.message; }
+            finally { active.writing = false; }
+          });
+      }
+      return row;
+    },
+  });
 }
 
 function action(parent, label, fields, execute) {

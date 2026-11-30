@@ -1,5 +1,6 @@
 """Small JSON CLI; errors have stable codes and nonzero exit status."""
 import argparse
+import base64
 import json
 import os
 import sys
@@ -114,6 +115,34 @@ def parser():
     q=s.add_parser("decide"); q.add_argument("id"); q.add_argument("decision", choices=["accept", "reject"]); q.add_argument("--version"); q.add_argument("--note", required=True)
     s.add_parser("verify"); s.add_parser("audit")
     q=s.add_parser("token"); q.add_argument("name"); q.add_argument("--token-file", required=True)
+    q.add_argument('--tracked-operator', action='store_true', help='allow this human token to manage agent libraries')
+    tracked = s.add_parser('tracked', help='manage bearer-scoped agent skill revisions').add_subparsers(dest='tracked_command', required=True)
+    for command in ('owners', 'list', 'history', 'save', 'get', 'submit', 'reviews', 'review-get', 'decide'):
+        q = tracked.add_parser(command)
+        if command in ('list', 'history', 'save', 'get', 'submit'):
+            q.add_argument('--owner', help='target agent ID (required for an operator token)')
+        if command in ('history', 'get', 'submit'):
+            q.add_argument('name')
+        if command in ('get', 'submit'):
+            q.add_argument('revision', type=int)
+        if command in ('get', 'review-get'):
+            q.add_argument('output', help='new output archive, never overwritten')
+        if command == 'history':
+            q.add_argument('--before-revision', type=int)
+        if command == 'list':
+            q.add_argument('--after-name', help='continue after the last skill name on the previous page')
+        if command == 'reviews':
+            q.add_argument('--after-id', help='continue after the last submission ID on the previous page')
+        if command == 'save':
+            q.add_argument('path', help='local skill directory to package and upload')
+            q.add_argument('--expected-revision', type=int, required=True, help='current revision, or 0 for a new skill')
+        if command == 'submit':
+            q.add_argument('version', help='proposed global release version')
+        if command in ('review-get', 'decide'):
+            q.add_argument('id')
+        if command == 'decide':
+            q.add_argument('decision', choices=('approve', 'reject'))
+            q.add_argument('--note', default='')
     q=s.add_parser("revoke"); q.add_argument("name")
     q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
     q = s.add_parser("service", help="render or install a systemd listener unit without starting it")
@@ -172,6 +201,8 @@ def execute(a):
         if c=="session-begin": return target.session_begin(a.label)
         if c=="session-end": return target.session_end(a.session)
     store=open_store(a.store)
+    if c == 'tracked':
+        return execute_tracked(store, a)
     if c=="search": return store.list_skills(a.query)
     if c=="inspect": return store.release(a.name,a.version) if a.version else store.skill_info(a.name)
     if c=="submit": return store.submit(pkg.pack(pkg.read_tree(a.path)),a.version,actor,{"type":"source","uri":a.source,"revision":a.revision},a.changelog)
@@ -239,12 +270,34 @@ def execute(a):
         # Never expose bearer tokens in stdout, shell history, or metadata.
         fd=os.open(a.token_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         try:
-            with os.fdopen(fd,"w") as f: f.write(server.add_token(store.root,a.name,a.kind)+"\n")
+            with os.fdopen(fd,"w") as f:
+                f.write(server.add_token(store.root,a.name,a.kind,tracked_operator=a.tracked_operator)+"\n")
         except BaseException:
             Path(a.token_file).unlink(missing_ok=True);raise
         return {"token_file":a.token_file,"actor":a.name}
     if c=="revoke": return {"revoked":server.revoke_tokens(store.root,a.name)}
     raise UsageError("unknown command")
+
+
+def execute_tracked(store, args):
+    if not isinstance(store, RemoteStore) or not store.token:
+        raise UsageError('tracked commands require an HTTP registry and a Skillstore bearer token')
+    command = args.tracked_command
+    method = {'get': 'package', 'review-get': 'review_package'}.get(command, command)
+    params = {key: getattr(args, key) for key in ('owner', 'name', 'revision', 'expected_revision',
+                                                'before_revision', 'after_name', 'after_id',
+                                                'version', 'id', 'decision', 'note')
+              if hasattr(args, key)}
+    if command == 'save':
+        params['package_b64'] = base64.b64encode(pkg.pack(pkg.read_tree(args.path))).decode()
+    result = store._call('tracked_' + method, **params)
+    if command not in ('get', 'review-get'):
+        return result
+    data = base64.b64decode(result['package_b64'], validate=True)
+    fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as output:
+        output.write(data)
+    return {'output': args.output, 'bytes': len(data)}
 
 
 def main():

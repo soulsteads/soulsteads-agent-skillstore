@@ -5,7 +5,7 @@ registry and a first install. For tested versions, see [support](support.md).
 
 ## Choose the workflow before running a command
 
-Skillstore has three intentionally separate operator paths. Choose one based on
+Skillstore has separate operator paths. Choose one based on
 the authority you need; a backup is not a release, and a registry release is
 not an automatic local update.
 
@@ -14,6 +14,7 @@ not an automatic local update.
 | Share a package as an installable release | Registry submit, independent review, then exact-version preview/install | An authorized reviewer approves the exact digest; target recovery uses the local receipt, snapshots, and transaction record |
 | Replace a locally managed skill target | `preview`, `install`, `rollback`, or `uninstall` against that target | The operator selects the exact reviewed version; a registered session or local edits block replacement |
 | Keep private history of a skills tree | `tracking backup` and `tracking restore` | The tree owner controls snapshots; restore writes a new recovery directory and never publishes or merges into a live target |
+| Keep version history for an individual agent in the central registry | [Agent skills](#agent-skills-and-global-approval) | The owner or a designated operator saves private revisions; only an independent review can publish a submitted revision globally |
 
 Use [tracked Agent Homes](#tracked-agent-homes) for a Home-owned import rather
 than generic target management. The architecture explains these boundaries;
@@ -369,6 +370,62 @@ can contain them. Backups are not encrypted or uploaded by Skillstore; don't
 put them in a public or synced directory. There is no automatic schedule or
 deletion of old snapshots. If a disk error leaves an incomplete recovery
 directory, inspect it and retry using a different output path.
+
+## Agent skills and global approval
+
+An agent token can read and update its own library. Give a human a separate
+operator token to manage any agent's library. A reviewer token without that
+grant can only see revisions explicitly submitted for review, not the agent's
+library. These checks apply to the HTTP API even if anonymous global reads are
+enabled. The `--actor` option cannot select another identity over HTTP.
+
+From the registry host, mint the operator token into a new private file:
+
+```sh
+soulsteads-skillstore --store ./registry token operator \
+  --tracked-operator --token-file ./operator.token
+```
+
+Use the registry's authenticated dashboard: **Agent skills** lets an agent
+work in its own library and an operator choose an agent by ID. Upload a
+validated Skillstore `.tar.gz` package, or save a local skill directory with
+the CLI. Every save names the revision it was based on (use `0` for a new
+skill); stale updates are refused rather than overwriting another person's
+work. Earlier revisions can be downloaded as archives. Saving a skill does
+not read or update the agent's home and does not publish or install anything.
+
+With `SKILLSTORE_STORE` set to the registry URL and `SKILLSTORE_TOKEN` supplied
+from the agent's or operator's private credential source:
+
+```sh
+soulsteads-skillstore tracked save ./demo-skill --expected-revision 0
+soulsteads-skillstore tracked history demo-skill
+soulsteads-skillstore tracked get demo-skill 1 ./demo-skill-r1.tar.gz
+soulsteads-skillstore tracked submit demo-skill 1 1.0.0
+```
+
+Operators pass `--owner AGENT_ID` to those commands. Reviewers use **Skill
+review** in the dashboard, or `tracked reviews`, `tracked review-get ID OUTPUT`,
+and `tracked decide ID approve|reject`.
+
+Skill lists, revision histories, and the pending review queue return up to 200
+rows at a time. In the dashboard, use **Load more skills**, **Load older
+revisions**, or **Load more submissions**. In the CLI, continue from the last
+row of a full page with `tracked list --after-name NAME`, `tracked history NAME
+--before-revision REVISION`, or `tracked reviews --after-id ID`. The corresponding
+RPC parameters are `after_name`, `before_revision`, and `after_id`.
+
+Only the submitted revision can be
+reviewed. Neither the submitter nor the revision's author can approve their
+own work under the default review policy. Later private edits don't change a
+global release. Approved releases use the ordinary catalog and explicit
+preview/install commands. Does not change the standalone local `tracking`
+backup commands or expose private libraries through the MCP catalog.
+
+The central registry keeps the private library under `agent-library/`. Include
+it in a private, consistent registry backup, with the registry quiesced or
+using SQLite's backup API for the database. Don't copy a running SQLite file
+alone or distribute the private library with catalog exports.
 
 ## Track skills from Git
 

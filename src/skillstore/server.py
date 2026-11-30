@@ -28,6 +28,7 @@ from .errors import (
     ValidationFailed,
 )
 from .store import LocalStore, now, read_json, write_json
+from .agent_library import AgentLibrary, actor_id
 
 MAX_BODY = 40 * 1024 * 1024
 
@@ -49,6 +50,19 @@ METHODS = {
     "review": ("write", ("name", "version", "decision", "note")),
     "withdraw": ("write", ("name", "version", "reason")),
     "decide_proposal": ("write", ("proposal_id", "decision", "note", "version", "changelog")),
+}
+
+TRACKED_METHODS = {
+    'tracked_access': (),
+    'tracked_owners': (),
+    'tracked_list': ('owner', 'after_name'),
+    'tracked_history': ('owner', 'name', 'before_revision'),
+    'tracked_package': ('owner', 'name', 'revision'),
+    'tracked_save': ('owner', 'package_b64', 'expected_revision'),
+    'tracked_submit': ('owner', 'name', 'revision', 'version'),
+    'tracked_reviews': ('after_id',),
+    'tracked_review_package': ('id',),
+    'tracked_decide': ('id', 'decision', 'note'),
 }
 
 HTTP_STATUS = {
@@ -78,15 +92,21 @@ def load_tokens(store_root: Path) -> dict:
     return read_json(path) if path.is_file() else {}
 
 
-def add_token(store_root: Path, actor: str, kind: str = "human") -> str:
+def add_token(store_root: Path, actor: str, kind: str = "human", *, tracked_operator=False) -> str:
     """Create an access token. Only its SHA-256 is stored; the value is shown once."""
     if kind not in ("human", "agent", "service"):
         raise UsageError("kind must be human, agent or service")
+    if tracked_operator:
+        if kind != 'human':
+            raise UsageError('the tracked-skills operator grant requires a human token')
+        actor_id(actor)
     token = "sks_" + secrets.token_urlsafe(24)
     store = LocalStore(store_root)
     with store._lock():
         tokens = load_tokens(store_root)
         tokens[_hash(token)] = {"actor": actor, "kind": kind, "created_at": now()}
+        if tracked_operator:
+            tokens[_hash(token)]['tracked_operator'] = True
         write_json(_tokens_path(store_root), tokens)
         _tokens_path(store_root).chmod(0o600)
     return token
@@ -105,6 +125,15 @@ def revoke_tokens(store_root: Path, actor: str) -> int:
 
 
 def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None):
+    if method in TRACKED_METHODS:
+        library = AgentLibrary(store, actor)
+        if set(params) - set(TRACKED_METHODS[method]):
+            raise UsageError(f'unknown parameters for {method}')
+        try:
+            result = getattr(library, method)(**params)
+        except TypeError as exc:
+            raise UsageError(f'bad parameters for {method}') from exc
+        return {'package_b64': base64.b64encode(result).decode()} if isinstance(result, bytes) else result
     if method not in METHODS:
         raise UsageError(f"unknown method {method!r}")
     access, allowed = METHODS[method]
@@ -145,6 +174,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(body)
 
@@ -157,7 +187,8 @@ class Handler(BaseHTTPRequestHandler):
         entry = load_tokens(self.store.root).get(_hash(header[7:].strip()))
         if not entry:
             raise PermissionDenied("unknown or revoked access token")
-        return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True}
+        return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
+                'tracked_operator': entry.get('tracked_operator') is True}
 
     def do_GET(self):
         from . import web
