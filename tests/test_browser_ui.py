@@ -29,6 +29,8 @@ def test_browser_routes_and_authentication():
                 body = response.read()
                 assert body
                 if path == '/':
+                    assert b'data-section="tracked"' in body
+                    assert b'data-section="tracked-review"' in body
                     assert b'rel="icon" type="image/svg+xml" href="/ui/favicon.svg"' in body
                     assert "img-src 'self'" in response.getheader('Content-Security-Policy', '')
                 elif path == '/ui/favicon.svg':
