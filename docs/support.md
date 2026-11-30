@@ -10,6 +10,23 @@
 - The HTTP registry accepts request bodies up to 40 MiB. That limit is
   separate from the package limits and includes the request encoding.
 
+## Read the right evidence for the operation
+
+This page records qualification scope, tested runtime versions, and release
+gates. It is not the runbook for adopting or recovering a skill. Use
+[usage](usage.md) to choose among registry review, a locally managed target,
+and tracking-only backups. Their boundaries matter: a reviewer authorizes an
+exact registry digest, an operator chooses whether to install it locally, and
+a private tracking archive is neither a reviewed release nor a target rollback.
+
+For an interrupted managed-target change, first stop consumers and inspect
+`status`; it can finish the target's pending transaction after digest checks.
+Do not delete transaction metadata or use a tracking restore to overwrite the
+live target. For an interrupted registry metadata operation, reopen the store
+and inspect its write-ahead recovery separately. A registered target session
+blocks replacement until its real consumer has stopped and the registration is
+explicitly ended; it is a cooperating lock, not process discovery.
+
 ## Native discovery
 
 These Linux checks use fresh profiles, reviewed synthetic skills, and no model
@@ -35,7 +52,8 @@ checker supports exact runtime pins with `--expect-version`.
   agent directory (`PI_CODING_AGENT_DIR`), offline `get_commands` RPC.
 
 These are tested versions, not minimum versions or guarantees of hot reload,
-model behavior, or native MCP configuration. Use `--profile-scopes` to include
+model behavior, or native MCP configuration. They do not authorize an update
+or replace the local target checks described in [usage](usage.md). Use `--profile-scopes` to include
 Codex, Claude Code, OpenCode, and Pi profile results in a qualification run.
 
 **Standalone Soulsteads Harness 0.1.0:** an explicitly configured `[skills] roots`
@@ -164,6 +182,7 @@ rollback from a restored backup. Logs go to stderr; only a completed pass emits
 JSON, with the commit, host platform, Python version, per-artifact SHA-256, and
 smoke results. Build outputs remain in the printed scratch subdirectory.
 
-The gate does not run native harnesses or publish artifacts. Retain both reports;
-Linux cannot stand in for macOS. For Forgejo Actions, use an isolated Linux runner
-and a separately registered protected macOS runner.
+The gate does not run native harnesses, publish artifacts, recover a local
+target, or create a tracking backup. Retain both reports; Linux cannot stand in
+for macOS. For Forgejo Actions, use an isolated Linux runner and a separately
+registered protected macOS runner.
