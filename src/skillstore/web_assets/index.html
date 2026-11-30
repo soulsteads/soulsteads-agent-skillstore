@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Skillstore</title>
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <header><div class="brand"><span class="mark" aria-hidden="true">S</span><div><small>SOULSTEADS</small><h1>Skillstore</h1></div></div><button id="disconnect" hidden>Disconnect</button></header>
+  <main>
+    <section id="connect-panel" class="panel welcome">
+      <h2>Connect to your registry</h2>
+      <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
+      <form id="connect">
+        <label for="token">Skillstore access token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button id="submit" type="submit" disabled>Connect</button>
+      </form>
+      <noscript><p>JavaScript is required to manage the registry.</p></noscript>
+    </section>
+    <nav id="tabs" aria-label="Registry sections" hidden>
+      <button data-section="catalog" aria-pressed="true">Catalog</button>
+      <button data-section="proposals" aria-pressed="false">Proposals</button>
+      <button data-section="activity" aria-pressed="false">Activity</button>
+      <button data-section="registry" aria-pressed="false">Registry</button>
+    </nav>
+    <p id="status" role="status"></p>
+    <section id="view" aria-label="Registry content"></section>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="dialog-header"><h2 id="detail-title"></h2><button type="button" id="close">Close</button></div>
+    <div id="detail-content"></div>
+    <p id="detail-status" role="status"></p>
+  </dialog>
+</body>
+</html>
