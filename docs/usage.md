@@ -88,6 +88,23 @@ To stop or disable either unit, use the matching manual command
 The generated unit is intentionally token-free; manage registry tokens through
 the normal CLI and private files, not `Environment=` values in the unit.
 
+### Browse the registry in a browser
+
+Open the registry's HTTPS root URL and enter a Skillstore access token. Use
+**Catalog** to search skill names and descriptions, inspect versions, and
+compare releases. Use **Proposals** to see open submissions and inspect diffs,
+**Activity** to see recent registry events, and **Registry** to verify the store.
+
+The server enforces the same permissions as the CLI. Reviewers can approve or
+reject pending releases, accept or reject proposals, and withdraw reviewed
+releases. Each action requires explicit confirmation. Use the CLI to submit
+packages or proposals and manage access tokens. The UI keeps the token in
+memory only; select **Disconnect** to clear it and the displayed data.
+
+If your HTTPS reverse proxy restricts requests by path, forward exact matches
+for `/`, `/ui/app.js`, and `/ui/app.css` to the registry alongside the existing
+RPC and health paths. Keep the existing network restrictions and authentication.
+
 ## MCP
 
 For MCP, launch `soulsteads-skillstore --store PATH_OR_URL mcp --target SKILLS_DIRECTORY`

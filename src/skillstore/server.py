@@ -160,7 +160,21 @@ class Handler(BaseHTTPRequestHandler):
         return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True}
 
     def do_GET(self):
-        if self.path == "/v1/health":
+        from . import web
+
+        if asset := web.ASSETS.get(self.path):
+            filename, content_type = asset
+            body = (web.ROOT / filename).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", web.CSP)
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/v1/health":
             self._send(200, {"ok": True, "service": "skillstore", "version": __version__, "store_id": self.store.config()["store_id"]})
         else:
             self._send(404, {"ok": False, "error": "not_found", "message": "use POST /v1/rpc"})
