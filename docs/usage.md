@@ -135,12 +135,20 @@ on every request, including tool discovery. It does not serve `/v1/rpc`.
 For another machine, put it behind a trusted, access-restricted HTTPS reverse
 proxy. Route `/mcp` to `http://127.0.0.1:8766/mcp`, set the upstream `Host`
 header to `127.0.0.1:8766`, and preserve `Authorization`, `Origin` (if sent),
-`Accept`, and `MCP-Protocol-Version`. Do not strip `Origin` to enable browser
-requests: this endpoint is for native clients and rejects requests with an
-`Origin` header. Disable caching and apply request limits at the proxy. Do
-not expose the raw HTTP port or proxy the separate registry RPC as part of
-this setup. Use a distinct non-reviewer token per client; registry tokens
-are shared credentials if you also run the registry RPC server.
+`Accept`, `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` (for tool
+calls). Do not strip `Origin` to enable browser requests: this endpoint is for
+native clients and rejects requests with an `Origin` header. Disable caching
+and apply request limits at the proxy. Do not expose the raw HTTP port or proxy
+the separate registry RPC as part of this setup. Use a distinct non-reviewer
+token per client; registry tokens are shared credentials if you also run the
+registry RPC server.
+
+MCP `2026-07-28` clients use stateless `server/discover` rather than an
+`initialize` handshake. Every request sends its protocol version and client
+capabilities in `params._meta`, and the HTTP headers must match the request
+body. Discovery and `tools/list` return private cache hints. The listener also
+keeps the existing legacy Streamable HTTP handshake for clients that negotiate
+an earlier supported protocol revision; it never creates MCP sessions.
 
 In Hermes, put the token in the profile's private `.env` as
 `SKILLSTORE_MCP_TOKEN` and add this entry to `config.yaml`:

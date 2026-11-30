@@ -1,18 +1,24 @@
 """Stateless MCP Streamable HTTP for the reviewed registry catalog only."""
 
+import base64
+import binascii
 import json
 import re
 import sys
 from http.server import ThreadingHTTPServer
 
+from . import __version__
 from .errors import NotFound, NotReviewed, PermissionDenied, SkillstoreError, UsageError
 from .mcp import TOOLS, initialize_result, tool_result, validate_arguments
 from .package import MAX_NAME, NAME_RE, parse_version
 from .server import Handler
 
 
-PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
+MODERN_PROTOCOL_VERSION = '2026-07-28'
+LEGACY_PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
+PROTOCOL_VERSIONS = (MODERN_PROTOCOL_VERSION, *LEGACY_PROTOCOL_VERSIONS)
 MAX_BODY = 64 * 1024
+CACHE_TTL_MS = 300_000
 CATALOG_TOOLS = [t for t in TOOLS if t['name'] == 'skillstore_search'] + [{
     **next(t for t in TOOLS if t['name'] == 'skillstore_inspect'),
     'description': 'Inspect the latest or an exact reviewed release, including its digest and provenance.',
@@ -41,11 +47,83 @@ def call_catalog(store, name, args):
     return release
 
 
-def rpc_error(code, message, request_id=None):
-    return {'jsonrpc': '2.0', 'id': request_id, 'error': {'code': code, 'message': message}}
+def _request_id(request):
+    request_id = request.get('id') if isinstance(request, dict) else None
+    return request_id if type(request_id) in (str, int) else None
 
 
-def rpc_reply(store, request):
+def _modern_result(result, *, cacheable=False):
+    result = {**result, 'resultType': 'complete',
+              '_meta': {'io.modelcontextprotocol/serverInfo': {
+                  'name': 'skillstore', 'version': __version__}}}
+    if cacheable:
+        result.update(ttlMs=CACHE_TTL_MS, cacheScope='private')
+    return result
+
+
+def _plain_header_value(value):
+    if (not isinstance(value, str) or not value or value != value.strip()
+            or any(not 0x20 <= ord(character) <= 0x7e for character in value)):
+        raise ValueError('invalid header value')
+    return value
+
+
+def _decode_header_value(value):
+    value = _plain_header_value(value)
+    if value.startswith('=?base64?') and value.endswith('?='):
+        try:
+            return base64.b64decode(value[9:-2], validate=True).decode('utf-8')
+        except (UnicodeDecodeError, binascii.Error):
+            raise ValueError('invalid encoded header value') from None
+    return value
+
+
+def _header(headers, name, *, encoded=False):
+    values = headers.get_all(name, [])
+    if len(values) != 1:
+        raise ValueError('missing or duplicate header')
+    return _decode_header_value(values[0]) if encoded else _plain_header_value(values[0])
+
+
+def _transport_version(headers, request):
+    versions = headers.get_all('MCP-Protocol-Version', [])
+    if not versions:
+        return None, None  # Legacy Streamable HTTP compatibility.
+    try:
+        version = _header(headers, 'MCP-Protocol-Version')
+    except ValueError:
+        return None, rpc_error(-32020, 'invalid MCP request headers', _request_id(request))
+    if version not in PROTOCOL_VERSIONS:
+        return None, rpc_error(-32022, 'Unsupported protocol version', _request_id(request),
+                               data={'supported': list(PROTOCOL_VERSIONS), 'requested': version})
+    if version != MODERN_PROTOCOL_VERSION:
+        return False, None
+    if not isinstance(request, dict) or not isinstance(request.get('params'), dict):
+        return None, rpc_error(-32020, 'invalid MCP request metadata', _request_id(request))
+    params = request['params']
+    meta = params.get('_meta')
+    if (not isinstance(meta, dict) or meta.get('io.modelcontextprotocol/protocolVersion') != version
+            or not isinstance(meta.get('io.modelcontextprotocol/clientCapabilities'), dict)):
+        return None, rpc_error(-32020, 'invalid MCP request metadata', _request_id(request))
+    try:
+        if _header(headers, 'Mcp-Method') != request.get('method'):
+            raise ValueError('method mismatch')
+        if request.get('method') == 'tools/call':
+            if _header(headers, 'Mcp-Name', encoded=True) != params.get('name'):
+                raise ValueError('name mismatch')
+    except ValueError:
+        return None, rpc_error(-32020, 'MCP request headers do not match the body', _request_id(request))
+    return True, None
+
+
+def rpc_error(code, message, request_id=None, data=None):
+    error = {'code': code, 'message': message}
+    if data is not None:
+        error['data'] = data
+    return {'jsonrpc': '2.0', 'id': request_id, 'error': error}
+
+
+def rpc_reply(store, request, *, modern=False):
     if not isinstance(request, dict) or request.get('jsonrpc') != '2.0':
         return 400, rpc_error(-32600, 'invalid request')
     method = request.get('method')
@@ -62,13 +140,18 @@ def rpc_reply(store, request):
     params = request.get('params', {})
     if not isinstance(params, dict):
         return 200, rpc_error(-32602, 'params must be an object', request_id)
-    if method == 'initialize':
+    if modern and method == 'server/discover':
+        result = _modern_result({
+            'supportedVersions': list(PROTOCOL_VERSIONS),
+            'capabilities': {'tools': {}},
+        }, cacheable=True)
+    elif method == 'initialize' and not modern:
         version = params.get('protocolVersion')
-        result = initialize_result(version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0])
+        result = initialize_result(version if version in LEGACY_PROTOCOL_VERSIONS else LEGACY_PROTOCOL_VERSIONS[0])
     elif method == 'ping':
-        result = {}
+        result = _modern_result({}) if modern else {}
     elif method == 'tools/list':
-        result = {'tools': CATALOG_TOOLS}
+        result = _modern_result({'tools': CATALOG_TOOLS}, cacheable=True) if modern else {'tools': CATALOG_TOOLS}
     elif method == 'tools/call':
         try:
             result = tool_result(call_catalog(store, params.get('name'), params.get('arguments', {})))
@@ -76,8 +159,10 @@ def rpc_reply(store, request):
             result = tool_result(exc.to_dict(), error=True)
         except (SkillstoreError, OSError, ValueError, TypeError, KeyError):
             return 200, rpc_error(-32603, 'catalog unavailable', request_id)
+        if modern:
+            result = _modern_result(result)
     else:
-        return 200, rpc_error(-32601, 'method not found', request_id)
+        return 404 if modern else 200, rpc_error(-32601, 'method not found', request_id)
     return 200, {'jsonrpc': '2.0', 'id': request_id, 'result': result}
 
 
@@ -116,10 +201,6 @@ class MCPHandler(Handler):
             authorized = False
         if not authorized:
             self._empty(401, **{'WWW-Authenticate': 'Bearer'})
-            return False
-        versions = self.headers.get_all('MCP-Protocol-Version', ['2025-03-26'])
-        if len(versions) != 1 or versions[0] not in PROTOCOL_VERSIONS:
-            self._empty(400)
             return False
         return True
 
@@ -162,7 +243,11 @@ class MCPHandler(Handler):
             except (ValueError, RecursionError):
                 self._send(400, rpc_error(-32700, 'invalid JSON'))
                 return
-            status, result = rpc_reply(self.store, request)
+            modern, error = _transport_version(self.headers, request)
+            if error is not None:
+                self._send(400, error)
+                return
+            status, result = rpc_reply(self.store, request, modern=modern)
             if result is None:
                 self._empty(status)
             else:

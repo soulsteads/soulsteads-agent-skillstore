@@ -39,8 +39,29 @@ def http(registry):
             thread.join(timeout=5)
 
 
+MODERN_PROTOCOL_VERSION = '2026-07-28'
+
+
 def rpc(method, params=None, **fields):
     return {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}, **fields}
+
+
+def modern_rpc(method, params=None, **fields):
+    params = {**(params or {}), '_meta': {
+        'io.modelcontextprotocol/protocolVersion': MODERN_PROTOCOL_VERSION,
+        'io.modelcontextprotocol/clientCapabilities': {},
+    }}
+    return rpc(method, params, **fields)
+
+
+def modern_headers(method, params=None):
+    headers = {
+        'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+        'Mcp-Method': method,
+    }
+    if method == 'tools/call':
+        headers['Mcp-Name'] = (params or {})['name']
+    return headers
 
 
 def request(port, token, payload=None, *, headers=None, verb='POST', path='/mcp'):
@@ -100,6 +121,84 @@ def test_stateless_handshake_and_reviewed_only_catalog(http, registry):
     assert registry.audit() == audit
     registry.withdraw('example', '1.0.0', make_actor('reviewer'), 'Withdraw the fixture')
     assert call('inspect', name='example', version='1.0.0') == pending
+
+
+def test_modern_discovery_and_catalog_results_include_protocol_metadata(http):
+    port, token = http
+
+    discover = modern_rpc('server/discover')
+    status, headers, message = request(port, token, discover, headers=modern_headers('server/discover'))
+    assert status == 200 and headers['Content-Type'] == 'application/json'
+    result = message['result']
+    assert result['resultType'] == 'complete'
+    assert result['supportedVersions'][0] == MODERN_PROTOCOL_VERSION
+    assert result['capabilities'] == {'tools': {}}
+    assert result['ttlMs'] >= 0 and result['cacheScope'] == 'private'
+    assert result['_meta']['io.modelcontextprotocol/serverInfo']['name'] == 'skillstore'
+
+    listing = modern_rpc('tools/list')
+    status, _, message = request(port, token, listing, headers=modern_headers('tools/list'))
+    assert status == 200
+    result = message['result']
+    assert result['resultType'] == 'complete'
+    assert result['ttlMs'] >= 0 and result['cacheScope'] == 'private'
+    assert {tool['name'] for tool in result['tools']} == {'skillstore_search', 'skillstore_inspect'}
+
+    params = {'name': 'skillstore_search', 'arguments': {}}
+    call = modern_rpc('tools/call', params)
+    status, _, message = request(port, token, call, headers=modern_headers('tools/call', params))
+    assert status == 200
+    result = message['result']
+    assert result['resultType'] == 'complete'
+    assert result['_meta']['io.modelcontextprotocol/serverInfo']['version'] == '0.2.0'
+    assert [item['name'] for item in json.loads(result['content'][0]['text'])] == ['example']
+
+
+def test_modern_header_validation_errors_and_token_revocation(http, registry):
+    port, token = http
+    payload = modern_rpc('tools/list')
+    headers = modern_headers('tools/list')
+
+    status, _, message = request(port, token, payload, headers={k: v for k, v in headers.items() if k != 'Mcp-Method'})
+    assert status == 400 and message['error']['code'] == -32020
+    status, _, message = request(port, token, payload, headers={**headers, 'Mcp-Method': 'ping'})
+    assert status == 400 and message['error']['code'] == -32020
+    status, _, message = request(port, token, payload, headers={
+        **headers, 'Mcp-Method': '=?base64?dG9vbHMvbGlzdA==?=',
+    })
+    assert status == 400 and message['error']['code'] == -32020
+
+    params = {'name': 'skillstore_search', 'arguments': {}}
+    status, _, message = request(port, token, modern_rpc('tools/call', params),
+                                  headers={'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION, 'Mcp-Method': 'tools/call'})
+    assert status == 400 and message['error']['code'] == -32020
+    encoded_headers = {**modern_headers('tools/call', params), 'Mcp-Name': '=?base64?c2tpbGxzdG9yZV9zZWFyY2g=?='}
+    status, _, message = request(port, token, modern_rpc('tools/call', params), headers=encoded_headers)
+    assert status == 200 and message['result']['resultType'] == 'complete'
+    mismatched_meta = modern_rpc('tools/list')
+    mismatched_meta['params']['_meta']['io.modelcontextprotocol/protocolVersion'] = '2025-11-25'
+    status, _, message = request(port, token, mismatched_meta, headers=headers)
+    assert status == 400 and message['error']['code'] == -32020
+
+    unsupported = rpc('tools/list', {'_meta': {
+        'io.modelcontextprotocol/protocolVersion': '2099-01-01',
+        'io.modelcontextprotocol/clientCapabilities': {},
+    }})
+    status, _, message = request(port, token, unsupported, headers={
+        'MCP-Protocol-Version': '2099-01-01', 'Mcp-Method': 'tools/list',
+    })
+    assert status == 400
+    assert message['error'] == {
+        'code': -32022,
+        'message': 'Unsupported protocol version',
+        'data': {'supported': [MODERN_PROTOCOL_VERSION, '2025-11-25', '2025-06-18', '2025-03-26'], 'requested': '2099-01-01'},
+    }
+    status, _, message = request(port, token, modern_rpc('unknown'), headers=modern_headers('unknown'))
+    assert status == 404 and message['error']['code'] == -32601
+
+    assert request(port, None, payload, headers=headers)[0] == 401
+    assert revoke_tokens(registry.root, 'client') == 1
+    assert request(port, token, payload, headers=headers)[0] == 401
 
 
 def test_network_transport_admission(http, registry):
