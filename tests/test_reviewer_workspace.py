@@ -345,3 +345,64 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
             page.set_viewport_size({'width': 390, 'height': 844})
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
             browser.close()
+
+
+
+def test_administration_search_and_counts_include_later_submission_pages(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    reviewer_token = add_token(store.root, 'reviewer')
+    author_token = add_token(store.root, 'agent-author', 'agent')
+    with running(store.root) as url:
+        author, reviewer = RemoteStore(url, author_token), RemoteStore(url, reviewer_token)
+        saved = author._call('tracked_save', expected_revision=0,
+                             package_b64=base64.b64encode(bundle('Pagination fixture.')).decode())
+        for n in range(201):
+            author._call('tracked_submit', name=saved['name'], revision=saved['revision'], version=f'1.0.{n}')
+        first_page = reviewer._call('tracked_reviews')
+        assert len(first_page) == 200
+        omitted, = reviewer._call('tracked_reviews', after_id=first_page[-1]['id'])
+        with browser_api.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+            page = browser.new_page()
+            connect_in_browser(page, url, reviewer_token)
+            def fail_refresh(route):
+                route.fulfill(status=503, content_type='application/json', body='{}')
+
+            page.route('**/rpc', fail_refresh)
+            page.get_by_role('button', name='Administration', exact=True).click()
+            status = page.locator('#status')
+            search = page.get_by_label('Search review queue')
+            browser_api.expect(status).to_have_attribute('data-tone', 'error')
+            failure = status.inner_text()
+            search.fill('pagination')
+            browser_api.expect(status).to_have_text(failure)
+            browser_api.expect(page.get_by_role('heading', name='Agent submissions (0)', exact=True)).to_have_count(0)
+            page.unroute('**/rpc', fail_refresh)
+            search.fill('')
+            page.get_by_role('button', name='Refresh queue').click()
+            more = page.get_by_role('button', name='Load more agent submissions', exact=True)
+            browser_api.expect(status).to_contain_text('Search and counts cover only loaded agent submissions.')
+            browser_api.expect(page.get_by_role('heading', name='Agent submissions (200)', exact=True)).to_be_visible()
+            search.fill(omitted['version'] + ' ' + omitted['name'])
+            # Select the omitted item by its exact heading even when versions share a prefix.
+            title = page.get_by_role('heading', name=f"{omitted['name']} {omitted['version']}", exact=True)
+            browser_api.expect(title).to_have_count(0)
+            page.route('**/rpc', fail_refresh)
+            page.get_by_role('button', name='Refresh queue').click()
+            browser_api.expect(status).to_have_attribute('data-tone', 'error')
+            browser_api.expect(status).to_contain_text('Search and counts cover only loaded agent submissions.')
+            page.unroute('**/rpc', fail_refresh)
+            more.click()
+            browser_api.expect(title).to_be_visible()
+            search.press('Enter')
+            browser_api.expect(title).to_be_visible()
+            browser_api.expect(more).to_be_hidden()
+            browser_api.expect(status).not_to_contain_text('only loaded')
+            search.fill('')
+            browser_api.expect(page.get_by_role('heading', name='Agent submissions (201)', exact=True)).to_be_visible()
+            page.get_by_role('button', name='Refresh queue').click()
+            browser_api.expect(page.get_by_role('heading', name='Agent submissions (200)', exact=True)).to_be_visible()
+            browser_api.expect(more).to_be_visible()
+            browser_api.expect(title).to_have_count(0)
+            browser.close()

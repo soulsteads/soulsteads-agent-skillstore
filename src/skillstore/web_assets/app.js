@@ -297,13 +297,23 @@ async function reviewerAdministration(view, status, active, current) {
   operations.append(integrity, audit);
   const form = el('form', null, 'toolbar panel review-toolbar');
   const query = field(form, 'Search review queue', 'search');
-  const reload = el('button', 'Refresh queue', 'secondary');
+  const reload = button('Refresh queue', () => load(), 'secondary');
   form.append(reload);
   const summary = el('section', null, 'review-summary');
   summary.setAttribute('aria-label', 'Pending review summary');
   const queue = el('div', null, 'review-queues');
   view.append(introduction, operations, form, summary, queue);
   let source = { releases: [], proposals: [], submissions: [] };
+  let loaded = false;
+  let submissionCursor;
+  const partialScope = () => submissionCursor ? ' Search and counts cover only loaded agent submissions.' : '';
+  const more = button('Load more agent submissions', () => loadMore(), 'secondary');
+  more.hidden = true;
+  const addSearch = item => ({ ...item, search: `${item.name} ${item.version} ${item.owner} ${item.submitted_by}`.toLowerCase() });
+  const acceptPage = items => {
+    source.submissions.push(...items.map(addSearch));
+    submissionCursor = items.length === TRACKED_PAGE_SIZE ? items.at(-1).id : undefined;
+  };
 
   const contains = (item, terms) => terms.every(term => item.toLowerCase().includes(term));
   const matching = (items, text) => {
@@ -316,7 +326,7 @@ async function reviewerAdministration(view, status, active, current) {
     return item;
   };
   const render = () => {
-    if (!current()) return;
+    if (!current() || !loaded) return;
     const releases = matching(source.releases, query.value);
     const proposals = matching(source.proposals, query.value);
     const submissions = matching(source.submissions, query.value);
@@ -340,7 +350,8 @@ async function reviewerAdministration(view, status, active, current) {
           button('Open proposal review', () => openDetail(false, item), 'primary'));
         return card;
       }),
-      queueSection('Agent submissions', 'No agent submission matches this search.', submissions, item => {
+      queueSection('Agent submissions', submissionCursor ? 'No loaded agent submission matches this search.' :
+        'No agent submission matches this search.', submissions, item => {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'AGENT SUBMISSION', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
           el('p', `${item.owner} · revision ${item.revision}`),
@@ -349,11 +360,38 @@ async function reviewerAdministration(view, status, active, current) {
         return card;
       }),
     );
+    more.hidden = !submissionCursor;
+    queue.lastElementChild.append(more);
     const total = releases.length + proposals.length + submissions.length;
-    status.textContent = `${total} matching review ${total === 1 ? 'item' : 'items'}.`;
+    if (status.dataset.tone !== 'error') {
+      status.textContent = `${total} matching review ${total === 1 ? 'item' : 'items'}.` + partialScope();
+    }
+  };
+  const loadMore = async () => {
+    if (!current() || reload.disabled || !submissionCursor) return;
+    const hadFocus = document.activeElement === more;
+    more.disabled = reload.disabled = true;
+    delete status.dataset.tone;
+    try {
+      const items = await rpc(active, 'tracked_reviews', { after_id: submissionCursor });
+      if (!current()) return;
+      acceptPage(items);
+      render();
+    } catch (error) {
+      if (current()) {
+        status.textContent = error.message + partialScope();
+        status.dataset.tone = 'error';
+      }
+    } finally {
+      more.disabled = reload.disabled = false;
+      if (current() && hadFocus && document.activeElement === document.body) {
+        (more.hidden ? query : more).focus();
+      }
+    }
   };
   const load = async () => {
-    reload.disabled = true;
+    if (!current() || reload.disabled) return;
+    more.disabled = reload.disabled = true;
     status.textContent = 'Loading review queue…';
     delete status.dataset.tone;
     try {
@@ -369,14 +407,19 @@ async function reviewerAdministration(view, status, active, current) {
           search: `${skill.name} ${skill.description} ${version.version}`.toLowerCase(),
         }))),
         proposals: proposals.map(item => ({ ...item, search: `${item.skill} ${item.id} ${item.rationale} ${item.submitted_by.actor}`.toLowerCase() })),
-        submissions: submissions.map(item => ({ ...item, search: `${item.name} ${item.version} ${item.owner} ${item.submitted_by}`.toLowerCase() })),
+        submissions: [],
       };
+      acceptPage(submissions);
+      loaded = true;
       render();
     } catch (error) {
-      if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
-    } finally { if (current()) reload.disabled = false; }
+      if (current()) {
+        status.textContent = error.message + partialScope();
+        status.dataset.tone = 'error';
+      }
+    } finally { more.disabled = reload.disabled = false; }
   };
-  form.addEventListener('submit', event => { event.preventDefault(); if (!reload.disabled) load(); });
+  form.addEventListener('submit', event => { event.preventDefault(); render(); });
   query.addEventListener('input', render);
   await load();
 }
