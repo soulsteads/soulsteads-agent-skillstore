@@ -62,6 +62,7 @@ TRACKED_METHODS = {
     'tracked_submit': ('owner', 'name', 'revision', 'version'),
     'tracked_reviews': ('after_id',),
     'tracked_review_package': ('id',),
+    'tracked_review_context': ('id',),
     'tracked_decide': ('id', 'decision', 'note'),
 }
 

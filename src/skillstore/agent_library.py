@@ -259,6 +259,34 @@ class AgentLibrary:
             row = self._submission(db, id)
             return self._submitted_bundle(db, row)
 
+    def tracked_review_context(self, id):
+        """Return a reviewer-only, verified summary and optional release diff.
+
+        The private revision remains private: this response contains only its
+        manifest, validation report, and a diff to the latest reviewed global
+        release when one exists. Reviewers may still use ``tracked_review_package``
+        to download the immutable submitted archive for deeper inspection.
+        """
+        self._reviewer()
+        with self._db() as db:
+            row = self._submission(db, id)
+            files = pkg.unpack(self._submitted_bundle(db, row))
+            validation = pkg.require_valid(files, expected_name=row['name'])
+            latest = self.store._latest_reviewed(self.store._releases(row['name']))
+            comparison = None
+            if latest:
+                base = self.store._tree(row['name'], latest['version'])
+                comparison = {
+                    'base': {'version': latest['version'], 'digest': latest['digest']},
+                    'diff': pkg.diff_trees(base, files, f"{row['name']}@{latest['version']}",
+                                           f"tracked-{row['id']}"),
+                }
+            return {
+                'submission': dict(row),
+                'package': {'digest': row['digest'], 'manifest': pkg.manifest(files), 'validation': validation},
+                'comparison': comparison,
+            }
+
     def _submitted_bundle(self, db, row):
         digest, bundle = self._bundle(db, row['owner'], row['name'], row['revision'])
         if digest != row['digest']:
