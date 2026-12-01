@@ -272,7 +272,7 @@ class AgentLibrary:
             row = self._submission(db, id)
             files = pkg.unpack(self._submitted_bundle(db, row))
             validation = pkg.require_valid(files, expected_name=row['name'])
-            latest = self.store._latest_reviewed(self.store._releases(row['name']))
+            latest = self.store._latest_reviewed(self.store._releases(row['name'], missing_ok=True))
             comparison = None
             if latest:
                 base = self.store._tree(row['name'], latest['version'])

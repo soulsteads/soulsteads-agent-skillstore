@@ -232,9 +232,18 @@ class LocalStore:
         pkg.parse_version(version)
         return self.root / "skills" / name / "versions" / version
 
-    def _releases(self, name: str) -> list[dict]:
+    def _releases(self, name: str, *, missing_ok: bool = False) -> list[dict]:
         d = self.root / "skills" / name / "versions"
-        if not pkg.NAME_RE.match(name or "") or not d.is_dir():
+        if not pkg.NAME_RE.match(name or ""):
+            raise NotFound(f"no skill named {name!r} in the store")
+        if missing_ok:
+            # Only an absent skill entry is an empty comparison. An existing
+            # entry with missing versions or invalid metadata is still an error.
+            try:
+                d.parent.lstat()
+            except FileNotFoundError:
+                return []
+        if not d.is_dir():
             raise NotFound(f"no skill named {name!r} in the store")
         out = [read_json(p / "release.json") for p in d.iterdir() if not p.name.startswith(".") and (p / "release.json").is_file()]
         return sorted(out, key=lambda r: pkg.parse_version(r["version"]))
