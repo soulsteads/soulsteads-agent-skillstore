@@ -9,14 +9,14 @@ function el(tag, text, cls) {
   if (cls) n.className = cls;
   return n;
 }
-function button(text, handler) {
-  const b = el('button', text);
+function button(text, handler, cls) {
+  const b = el('button', text, cls);
   b.type = 'button';
   b.addEventListener('click', handler);
   return b;
 }
 function field(form, title, type, required = false, choices = [], selected) {
-  const label = el('label', title);
+  const label = el('label', type === 'checkbox' ? null : title);
   const input = el(['textarea', 'select'].includes(type) ? type : 'input');
   if (type === 'select') {
     for (const [value, text] of choices) {
@@ -26,8 +26,10 @@ function field(form, title, type, required = false, choices = [], selected) {
     }
     input.value = selected;
   } else if (type !== 'textarea') input.type = type;
+
   input.required = required;
-  label.append(input);
+  if (type === 'checkbox') label.append(input, el('span', title));
+  else label.append(input);
   form.append(label);
   return input;
 }
@@ -73,6 +75,7 @@ $('connect').addEventListener('submit', async (e) => {
     active.info = await rpc(active, 'info');
     active.tracked = await rpc(active, 'tracked_access');
     if (session !== active) return;
+    document.querySelector('[data-section="administration"]').hidden = !active.tracked.review;
     document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
     document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
     $('connect-panel').hidden = true;
@@ -95,11 +98,20 @@ async function navigate(next) {
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
   const view = $('view'), status = $('status');
-  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', proposals: 'Proposal queue', activity: 'Activity',
-    registry: 'Registry', tracked: 'Agent skills', 'tracked-review': 'Submitted skill versions' }[next]));
+  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', administration: 'Reviewer administration',
+    proposals: 'Proposal queue', activity: 'Activity', registry: 'Registry', tracked: 'Agent skills',
+    'tracked-review': 'Submitted skill versions' }[next]));
   status.textContent = '';
+  delete status.dataset.tone;
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.section === next));
-  if (next === 'tracked') {
+  if (next === 'administration') {
+    if (!active.tracked.review) {
+      status.textContent = 'Reviewer administration is not available for this token.';
+      status.dataset.tone = 'error';
+      return;
+    }
+    await reviewerAdministration(view, status, active, current);
+  } else if (next === 'tracked') {
     await trackedLibrary(view, status, active, current);
   } else if (next === 'tracked-review') {
     await trackedReview(view, status, active, current);
@@ -200,6 +212,173 @@ async function downloadBundle(active, current, method, params, filename, status)
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) { if (current()) status.textContent = error.message; }
+}
+
+function queueSection(title, empty, items, render) {
+  const section = el('section', null, 'review-queue'), list = el('div', null, 'review-grid');
+  const heading = el('h3', `${title} (${items.length})`);
+  section.setAttribute('aria-labelledby', `${title.toLowerCase().replaceAll(' ', '-')}-heading`);
+  heading.id = section.getAttribute('aria-labelledby');
+  section.append(heading);
+  if (!items.length) section.append(el('p', empty, 'queue-empty'));
+  else {
+    for (const item of items) list.append(render(item));
+    section.append(list);
+  }
+  return section;
+}
+
+async function reviewerAdministration(view, status, active, current) {
+  const introduction = el('section', null, 'panel admin-intro');
+  introduction.append(el('p', 'REVIEW CONTROL', 'eyebrow'),
+    el('p', 'Review immutable registry candidates, proposals, and submitted agent revisions. '
+      + 'Every decision is re-authorized by the server when it is sent.'));
+  const operations = el('section', null, 'admin-operations');
+  const integrity = el('section', null, 'panel admin-operation');
+  const verify = button('Verify registry integrity', async (event) => {
+    const control = event.currentTarget;
+    if (control.disabled) return;
+    control.disabled = true;
+    integrityStatus.textContent = 'Verifying stored packages and the audit chain…';
+    integrityResult.replaceChildren();
+    try {
+      const result = await rpc(active, 'verify');
+      if (!current()) return;
+      integrityStatus.textContent = result.ok
+        ? `Integrity verified: ${result.checked} stored records and ${result.audit_entries} audit entries.`
+        : `Integrity check found ${result.problems.length} problem${result.problems.length === 1 ? '' : 's'}.`;
+      integrityResult.replaceChildren(pre(result));
+    } catch (error) {
+      if (current()) integrityStatus.textContent = error.message;
+    } finally {
+      if (current()) control.disabled = false;
+    }
+  }, 'secondary');
+  const integrityStatus = el('p', null, 'admin-read-status');
+  integrityStatus.setAttribute('role', 'status');
+  const integrityResult = el('div'); integrityResult.id = 'admin-integrity-result';
+  integrity.append(el('h3', 'Registry integrity'),
+    el('p', 'Re-check stored package digests and the append-only audit chain. This read does not change the registry.'),
+    verify, integrityStatus, integrityResult);
+
+  const audit = el('section', null, 'panel admin-operation');
+  const auditForm = el('form', null, 'admin-audit-form');
+  const auditSubject = field(auditForm, 'Audit subject filter', 'search');
+  const auditLimit = field(auditForm, 'Audit entry limit (1–100)', 'number', true);
+  auditLimit.min = '1'; auditLimit.max = '100'; auditLimit.value = '25';
+  const auditLoad = el('button', 'Load audit entries', 'secondary');
+  auditForm.append(auditLoad);
+  const auditStatus = el('p', null, 'admin-read-status');
+  auditStatus.setAttribute('role', 'status');
+  const auditResult = el('div'); auditResult.id = 'admin-audit-result';
+  const loadAudit = async () => {
+    const limit = auditLimit.valueAsNumber;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !auditForm.reportValidity()) return;
+    auditLoad.disabled = true;
+    auditStatus.textContent = 'Loading audit entries…';
+    auditResult.replaceChildren();
+    try {
+      const entries = await rpc(active, 'audit', {
+        limit, ...(auditSubject.value.trim() && { subject: auditSubject.value.trim() }),
+      });
+      if (!current()) return;
+      auditStatus.textContent = `${entries.length} audit ${entries.length === 1 ? 'entry' : 'entries'} (limit ${limit}).`;
+      auditResult.replaceChildren(pre(entries));
+    } catch (error) {
+      if (current()) auditStatus.textContent = error.message;
+    } finally {
+      if (current()) auditLoad.disabled = false;
+    }
+  };
+  auditForm.addEventListener('submit', event => { event.preventDefault(); if (!auditLoad.disabled) loadAudit(); });
+  audit.append(el('h3', 'Bounded audit read'),
+    el('p', 'Filter by an exact subject or skill prefix, then read at most 100 recent matching entries.'),
+    auditForm, auditStatus, auditResult);
+  operations.append(integrity, audit);
+  const form = el('form', null, 'toolbar panel review-toolbar');
+  const query = field(form, 'Search review queue', 'search');
+  const reload = el('button', 'Refresh queue', 'secondary');
+  form.append(reload);
+  const summary = el('section', null, 'review-summary');
+  summary.setAttribute('aria-label', 'Pending review summary');
+  const queue = el('div', null, 'review-queues');
+  view.append(introduction, operations, form, summary, queue);
+  let source = { releases: [], proposals: [], submissions: [] };
+
+  const contains = (item, terms) => terms.every(term => item.toLowerCase().includes(term));
+  const matching = (items, text) => {
+    const terms = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return terms.length ? items.filter(item => contains(item.search, terms)) : items;
+  };
+  const metric = (label, count) => {
+    const item = el('div', null, 'summary-metric');
+    item.append(el('strong', String(count)), el('span', label));
+    return item;
+  };
+  const render = () => {
+    if (!current()) return;
+    const releases = matching(source.releases, query.value);
+    const proposals = matching(source.proposals, query.value);
+    const submissions = matching(source.submissions, query.value);
+    summary.replaceChildren(
+      metric('Catalog releases', releases.length), metric('Open proposals', proposals.length),
+      metric('Agent submissions', submissions.length),
+    );
+    queue.replaceChildren(
+      queueSection('Catalog releases', 'No catalog release matches this search.', releases, item => {
+        const card = el('article', null, 'panel queue-card');
+        card.append(el('p', 'CATALOG RELEASE', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
+          el('p', item.description), el('p', 'Pending independent review.', 'queue-meta'),
+          button('Open release review', () => openDetail(true, item), 'primary'));
+        return card;
+      }),
+      queueSection('Open proposals', 'No open proposal matches this search.', proposals, item => {
+        const card = el('article', null, 'panel queue-card');
+        card.append(el('p', 'PROPOSAL', 'queue-kicker'), el('h4', `${item.skill} · ${item.id}`),
+          el('p', `Base ${item.base_version} · ${item.submitted_by.actor}`),
+          el('p', item.rationale, 'queue-meta'),
+          button('Open proposal review', () => openDetail(false, item), 'primary'));
+        return card;
+      }),
+      queueSection('Agent submissions', 'No agent submission matches this search.', submissions, item => {
+        const card = el('article', null, 'panel queue-card');
+        card.append(el('p', 'AGENT SUBMISSION', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
+          el('p', `${item.owner} · revision ${item.revision}`),
+          el('p', `Digest: ${item.digest}`, 'queue-meta'),
+          button('Open agent review', () => openTrackedReview(item), 'primary'));
+        return card;
+      }),
+    );
+    const total = releases.length + proposals.length + submissions.length;
+    status.textContent = `${total} matching review ${total === 1 ? 'item' : 'items'}.`;
+  };
+  const load = async () => {
+    reload.disabled = true;
+    status.textContent = 'Loading review queue…';
+    delete status.dataset.tone;
+    try {
+      const [skills, proposals, submissions] = await Promise.all([
+        rpc(active, 'list_skills', { include_unreviewed: true }),
+        rpc(active, 'list_proposals', { status: 'open' }),
+        rpc(active, 'tracked_reviews'),
+      ]);
+      if (!current()) return;
+      source = {
+        releases: skills.flatMap(skill => skill.versions.filter(version => version.status === 'pending').map(version => ({
+          name: skill.name, version: version.version, description: skill.description,
+          search: `${skill.name} ${skill.description} ${version.version}`.toLowerCase(),
+        }))),
+        proposals: proposals.map(item => ({ ...item, search: `${item.skill} ${item.id} ${item.rationale} ${item.submitted_by.actor}`.toLowerCase() })),
+        submissions: submissions.map(item => ({ ...item, search: `${item.name} ${item.version} ${item.owner} ${item.submitted_by}`.toLowerCase() })),
+      };
+      render();
+    } catch (error) {
+      if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
+    } finally { if (current()) reload.disabled = false; }
+  };
+  form.addEventListener('submit', event => { event.preventDefault(); if (!reload.disabled) load(); });
+  query.addEventListener('input', render);
+  await load();
 }
 
 // Tracked collection RPCs return up to 200 rows; a full page can be continued.
@@ -362,32 +541,88 @@ async function trackedReview(view, status, active, current) {
       row.append(el('h3', `${item.name} ${item.version}`),
         el('p', `${item.owner} · revision ${item.revision} · submitted by ${item.submitted_by}`),
         el('p', `Digest: ${item.digest}`),
+        button('Open agent review', () => openTrackedReview(item), 'primary'),
         button('Download submitted version', () => downloadBundle(active, current, 'tracked_review_package', ref,
-          `${item.name}-${item.version}.tar.gz`, status)));
-      for (const decision of ['approve', 'reject']) {
-        action(row, decision === 'approve' ? 'Approve and publish globally' : 'Reject submitted version',
-          [['Review note', 'textarea']], async ([note]) => {
-            if (!current() || active.writing) return;
-            active.writing = true;
-            try {
-              await rpc(active, 'tracked_decide', { ...ref, decision, note });
-              if (current()) await navigate('tracked-review');
-            } catch (error) { if (current()) status.textContent = error.message; }
-            finally { active.writing = false; }
-          });
-      }
+          `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
       return row;
     },
   });
 }
 
-function action(parent, label, fields, execute) {
+function metadata(rows) {
+  const list = el('dl', null, 'review-metadata');
+  for (const [name, value] of rows) {
+    list.append(el('dt', name), el('dd', value));
+  }
+  return list;
+}
+
+async function openTrackedReview(item) {
+  const active = session, version = ++detail;
+  const dialog = $('detail'), view = $('detail-content'), status = $('detail-status');
+  const current = () => session === active && version === detail && dialog.open;
+  const ref = { id: item.id };
+  $('detail-title').textContent = `Agent review · ${item.name} ${item.version}`;
+  $('status').textContent = '';
+  view.replaceChildren(); status.textContent = 'Loading review context…';
+  delete status.dataset.tone;
+  if (!dialog.open) dialog.showModal();
+  const change = async (decision, note) => {
+    if (!current() || active.writing) return;
+    active.writing = true;
+    status.textContent = 'Recording review decision…';
+    $('close').disabled = true;
+    try {
+      await rpc(active, 'tracked_decide', { ...ref, decision, note });
+      if (current()) {
+        dialog.close();
+        await navigate(section);
+        if (session === active) $('status').textContent = 'Review decision recorded.';
+      }
+    } catch (error) {
+      if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
+    } finally { active.writing = false; $('close').disabled = false; }
+  };
+  try {
+    const context = await rpc(active, 'tracked_review_context', ref);
+    if (!current()) return;
+    const manifest = el('ul', null, 'manifest-list');
+    for (const [path, entry] of Object.entries(context.package.manifest)) {
+      manifest.append(el('li', `${path} · ${entry.mode} · ${entry.size} B · ${entry.sha256}`));
+    }
+    view.append(el('p', 'Immutable package review', 'eyebrow'),
+      el('p', 'The submitted digest and validation report were rechecked by the registry before this context was returned.'),
+      metadata([
+        ['Owner', context.submission.owner], ['Private revision', String(context.submission.revision)],
+        ['Submitted by', context.submission.submitted_by], ['Submitted at', context.submission.submitted_at],
+        ['Digest', context.package.digest],
+      ]), el('h3', 'Package manifest'), manifest,
+      el('h3', 'Validation'), pre(context.package.validation));
+    if (context.comparison) {
+      view.append(el('h3', 'Current reviewed comparison'),
+        el('p', `Compared with ${item.name} ${context.comparison.base.version} (${context.comparison.base.digest}).`),
+        pre(context.comparison.diff.diff || 'No content changes.'));
+    } else {
+      view.append(el('h3', 'Current reviewed comparison'),
+        el('p', 'No reviewed global release exists for this skill. Download the immutable submitted package for a first-release review.'));
+    }
+    view.append(button('Download submitted package', () => downloadBundle(active, current, 'tracked_review_package', ref,
+      `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
+    action(view, 'Approve and publish globally', [['Review note', 'textarea']], ([note]) => change('approve', note), 'primary');
+    action(view, 'Reject submitted version', [['Review note', 'textarea']], ([note]) => change('reject', note), 'danger');
+    status.textContent = '';
+  } catch (error) {
+    if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
+  }
+}
+
+function action(parent, label, fields, execute, tone = 'primary') {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
   const inputs = fields.map(spec => field(form, ...spec));
   for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
-  const submit = el('button', label, 'danger');
+  const submit = el('button', label, tone);
   form.append(submit); parent.append(details);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -438,9 +673,9 @@ async function openDetail(catalog, item) {
       view.append(pre(p), button('Show proposed changes', () => inspect('proposal_diff', { proposal_id: id }, output)), output);
       if (p.status === 'open') {
         action(view, 'Accept and publish proposal', [['Release version', 'text', true], ['Changelog', 'textarea'], ['Review note', 'textarea']],
-          ([version, changelog, note]) => change('decide_proposal', { proposal_id: id, decision: 'accept', version, changelog, note }));
+          ([version, changelog, note]) => change('decide_proposal', { proposal_id: id, decision: 'accept', version, changelog, note }), 'primary');
         action(view, 'Reject proposal', [['Review note', 'textarea']],
-          ([note]) => change('decide_proposal', { proposal_id: id, decision: 'reject', note }));
+          ([note]) => change('decide_proposal', { proposal_id: id, decision: 'reject', note }), 'danger');
       }
     } else {
       const skill = await rpc(active, 'skill_info', { name });
@@ -468,10 +703,10 @@ async function openDetail(catalog, item) {
         row.append(output);
         if (status === 'pending') for (const decision of ['approve', 'reject']) {
           action(row, decision === 'approve' ? 'Approve release' : 'Reject release', [['Review note', 'textarea']],
-            ([note]) => change('review', { name, version, decision, note }));
+            ([note]) => change('review', { name, version, decision, note }), decision === 'approve' ? 'primary' : 'danger');
         }
         if (status === 'reviewed') action(row, 'Withdraw release', [['Reason', 'textarea', true]],
-          ([reason]) => change('withdraw', { name, version, reason }));
+          ([reason]) => change('withdraw', { name, version, reason }), 'danger');
         view.append(row);
       }
     }

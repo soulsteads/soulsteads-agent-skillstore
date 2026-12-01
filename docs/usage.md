@@ -123,13 +123,17 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
   or submit a specific revision for review.
 - **Skill review:** An authorized human reviewer can download and decide the
   submitted snapshot, without access to the agent's other private revisions.
+- **Administration:** Reviewers can work through pending catalog releases, open
+  proposals, and submitted agent revisions in one queue. They can also verify
+  registry integrity and filter audit entries by subject (up to 100 per request).
 - **Activity** and **Registry:** Inspect recent events and verify registry integrity.
 
 The server enforces the same permissions as the CLI. Submission does not confer
-review rights. Use the trusted registry host for access tokens, reviewer policy,
-and backups. Install skills into a local agent with the CLI or MCP, not from the
-registry browser. The UI keeps the token in memory only; select **Disconnect**
-to clear it and the displayed data.
+review rights. Each review decision requires explicit confirmation, and the
+server checks reviewer permission again when it receives the decision. Use the
+trusted registry host for access tokens, reviewer policy, and backups. Manage
+local installations with the CLI or MCP, not the registry browser. The UI keeps
+the token in memory only; select **Disconnect** to clear it and the displayed data.
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
 for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
