@@ -124,7 +124,9 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
 - **Skill review:** An authorized human reviewer can download and decide the
   submitted snapshot, without access to the agent's other private revisions.
 - **Administration:** Reviewers can work through pending catalog releases, open
-  proposals, and submitted agent revisions in one queue. They can also verify
+  proposals, and submitted agent revisions in one queue. Use **Load more agent
+  submissions** to continue through the queue. Search and counts cover only
+  loaded agent submissions until the last page. Reviewers can also verify
   registry integrity and filter audit entries by subject (up to 100 per request).
 - **Activity** and **Registry:** Inspect recent events and verify registry integrity.
 
