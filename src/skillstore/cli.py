@@ -156,6 +156,7 @@ def parser():
     install_service.add_argument("--dry-run", action="store_true", help="print the unit without writing it")
     q = s.add_parser("serve-mcp", help="serve the reviewed catalog via bearer-authenticated Streamable HTTP on loopback")
     q.add_argument("--port", type=int, default=8766)
+    q.add_argument("--skills", action="store_true", help="also serve reviewed skill files over MCP")
     q = target_parser(s, "mcp")
     q.add_argument("--source-root", help="opt in to contributions from an existing absolute staging directory")
     q.add_argument("--backup-dir", help="opt in to local backups into an existing private directory (named Hermes profile only)")
@@ -263,7 +264,7 @@ def execute(a):
     if not isinstance(store,LocalStore): raise UsageError("this operation requires direct local store access")
     if c == "serve-mcp":
         from .mcp_http import serve
-        return serve(store, a.port)
+        return serve(store, a.port, skills=a.skills)
     from . import server
     if c=="serve": server.serve(str(store.root),a.host,a.port,a.private_read); return None
     if c=="token":

@@ -166,7 +166,7 @@ For another machine, put it behind a trusted, access-restricted HTTPS reverse
 proxy. Route `/mcp` to `http://127.0.0.1:8766/mcp`, set the upstream `Host`
 header to `127.0.0.1:8766`, and preserve `Authorization`, `Origin` (if sent),
 `Accept`, `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` (for tool
-calls). Do not strip `Origin` to enable browser requests: this endpoint is for
+calls and resource reads). Do not strip `Origin` to enable browser requests: this endpoint is for
 native clients and rejects requests with an `Origin` header. Disable caching
 and apply request limits at the proxy. Do not expose the raw HTTP port or proxy
 the separate registry RPC as part of this setup. Use a distinct non-reviewer
@@ -179,6 +179,30 @@ capabilities in `params._meta`, and the HTTP headers must match the request
 body. Discovery and `tools/list` return private cache hints. The listener also
 keeps the existing legacy Streamable HTTP handshake for clients that negotiate
 an earlier supported protocol revision; it never creates MCP sessions.
+
+To serve reviewed skill files to clients that support the
+[Skills over MCP beta extension](https://modelcontextprotocol.io/extensions/skills/overview),
+opt in on the same listener:
+
+```sh
+soulsteads-skillstore --store ./registry serve-mcp --port 8766 --skills
+```
+
+The catalog lists the latest reviewed release of each eligible skill. Its
+`skill://versions/<version>/<name>/SKILL.md` URI and supporting-file URIs stay
+bound to that version; a still-reviewed older version can be read by its URI.
+The paginated `resources/list` includes every file of each eligible reviewed
+version, while `skills/list` shows the latest reviewed release of each skill.
+Clients receive a complete per-file SHA-256 manifest and fetch only the files
+they need. Pending and withdrawn packages are not served. Access is checked on
+every request. Only enable this on a registry where clients may read every
+reviewed package: the flag exposes files as well as metadata. It does not
+permit uploads, approvals, installs or server-side script execution.
+
+The extension requires a `2026-07-28` connection. Packages that exceed the
+extension's size limit or cannot be represented as a bounded JSON manifest are
+not exposed through it. Without `--skills`, clients continue to see just the
+two read-only catalog tools.
 
 In Hermes, put the token in the profile's private `.env` as
 `SKILLSTORE_MCP_TOKEN` and add this entry to `config.yaml`:
