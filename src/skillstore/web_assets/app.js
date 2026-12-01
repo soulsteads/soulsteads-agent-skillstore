@@ -15,10 +15,17 @@ function button(text, handler) {
   b.addEventListener('click', handler);
   return b;
 }
-function field(form, title, type, required = false) {
+function field(form, title, type, required = false, choices = [], selected) {
   const label = el('label', title);
-  const input = el(type === 'textarea' ? 'textarea' : 'input');
-  if (type !== 'textarea') input.type = type;
+  const input = el(['textarea', 'select'].includes(type) ? type : 'input');
+  if (type === 'select') {
+    for (const [value, text] of choices) {
+      const option = el('option', text);
+      option.value = value;
+      input.append(option);
+    }
+    input.value = selected;
+  } else if (type !== 'textarea') input.type = type;
   input.required = required;
   label.append(input);
   form.append(label);
@@ -98,6 +105,7 @@ async function navigate(next) {
     await trackedReview(view, status, active, current);
   } else if (next === 'catalog' || next === 'proposals') {
     const catalog = next === 'catalog';
+    if (catalog) releaseUpload(view, active, current, status, () => revision);
     const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
     const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
     const filter = field(form, catalog ? 'Include unreviewed' : 'Open only', 'checkbox');
@@ -130,7 +138,7 @@ async function navigate(next) {
     try { const data = await rpc(active, 'audit', { limit: 50 }); if (current()) view.append(pre(data)); }
     catch (error) { if (current()) status.textContent = error.message; }
   } else {
-    view.append(pre(active.info), el('p', 'Use the Skillstore CLI to submit packages and proposals or manage access tokens.'));
+    view.append(pre(active.info), el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.'));
     const output = el('div');
     view.append(button('Verify registry', async (e) => {
       const control = e.currentTarget;
@@ -140,6 +148,45 @@ async function navigate(next) {
       finally { control.disabled = false; }
     }), output);
   }
+}
+
+async function encodePackage(file) {
+  if (!file?.size) throw new Error('Choose a non-empty skill package.');
+  if (file.size > 24 * 1024 * 1024) throw new Error('Package too large (24 MiB maximum).');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const chunks = [];
+  // Multiple of three so interior chunks do not have Base64 padding.
+  for (let i = 0; i < bytes.length; i += 12288) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 12288))));
+  return chunks.join('');
+}
+
+const packageField = ['Skill package (.tar.gz)', 'file', true];
+const provenanceFields = [['Source URI', 'text'], ['Source revision', 'text']];
+function provenance(uri, revision) {
+  return uri || revision ? { source: { ...(uri && { uri }), ...(revision && { revision }) } } : {};
+}
+
+function releaseUpload(view, active, current, status, revisionCounter) {
+  action(view, 'Submit release candidate', [packageField, ['Release version', 'text', true],
+    ...provenanceFields, ['Changelog', 'textarea']], async ([file, version, uri, revision, changelog]) => {
+    if (!current() || active.writing) return;
+    active.writing = true;
+    status.textContent = 'Submitting package…';
+    try {
+      const package_b64 = await encodePackage(file);
+      if (!current()) return;
+      const result = await rpc(active, 'submit', { package_b64, version, changelog, ...provenance(uri, revision) });
+      if (current()) {
+        const refresh = navigate('catalog');
+        const nextView = revisionCounter();
+        await refresh;
+        if (session === active && nextView === revisionCounter()) {
+          status.textContent = `${result.name} ${result.version} submitted for review. Select Include unreviewed to find it.`;
+        }
+      }
+    } catch (error) { if (current()) status.textContent = error.message; }
+    finally { active.writing = false; }
+  });
 }
 
 async function downloadBundle(active, current, method, params, filename, status) {
@@ -256,6 +303,29 @@ async function trackedLibrary(view, status, active, current) {
                   } catch (error) { if (visible()) status.textContent = error.message; }
                   finally { active.writing = false; }
                 });
+                if (r.revision < item.revision) {
+                  action(row, `Restore revision ${r.revision} as new saved revision`, [], async () => {
+                    if (!visible() || active.writing) return;
+                    active.writing = true;
+                    try {
+                      const bundle = await rpc(active, 'tracked_package', spec);
+                      if (!visible()) return;
+                      const result = await rpc(active, 'tracked_save', {
+                        ...scope, package_b64: bundle.package_b64, expected_revision: item.revision,
+                      });
+                      if (!owns()) return;
+                      const readback = load();
+                      const readbackGeneration = generation;
+                      await readback;
+                      if (current() && generation === readbackGeneration) {
+                        status.textContent = result.revision === item.revision
+                          ? `Revision ${r.revision} already matches current library content; no new revision was created.`
+                          : `Restored revision ${r.revision} as revision ${result.revision}.`;
+                      }
+                    } catch (error) { if (visible()) status.textContent = error.message; }
+                    finally { active.writing = false; }
+                  });
+                }
                 return row;
               },
             });
@@ -268,15 +338,11 @@ async function trackedLibrary(view, status, active, current) {
     e.preventDefault();
     const file = archive.files[0], base = expected.valueAsNumber;
     if (!file || active.writing || !Number.isSafeInteger(base) || base < 0) return;
-    if (file.size > 24 * 1024 * 1024) { status.textContent = 'Package too large (24 MiB maximum).'; return; }
     save.disabled = active.writing = true;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const package_b64 = await encodePackage(file);
       if (!current()) return;
-      const chunks = [];
-      // Multiple of three so interior chunks do not have Base64 padding.
-      for (let i = 0; i < bytes.length; i += 12288) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 12288))));
-      const result = await rpc(active, 'tracked_save', { ...scope, package_b64: chunks.join(''), expected_revision: base });
+      const result = await rpc(active, 'tracked_save', { ...scope, package_b64, expected_revision: base });
       if (current()) {
         editor.reset();
         await load();
@@ -318,7 +384,8 @@ async function trackedReview(view, status, active, current) {
 function action(parent, label, fields, execute) {
   const details = el('details'), form = el('form', null, 'action');
   details.append(el('summary', label), form);
-  const inputs = fields.map(([name, type, required]) => field(form, name, type, required));
+  const inputs = fields.map(spec => field(form, ...spec));
+  for (const input of inputs) if (input.type === 'file') input.accept = '.tar.gz,.tgz';
   const confirm = field(form, 'Confirm this registry change', 'checkbox', true);
   const submit = el('button', label, 'danger');
   form.append(submit); parent.append(details);
@@ -326,7 +393,7 @@ function action(parent, label, fields, execute) {
     e.preventDefault();
     if (!confirm.checked || submit.disabled || !form.reportValidity()) return;
     submit.disabled = true;
-    try { await execute(inputs.map((input) => input.value.trim())); }
+    try { await execute(inputs.map((input) => input.type === 'file' ? input.files[0] : input.value.trim())); }
     finally { confirm.checked = false; submit.disabled = false; }
   });
 }
@@ -344,14 +411,22 @@ async function openDetail(catalog, item) {
     try { const data = await rpc(active, method, params); if (current()) output.replaceChildren(pre(data?.diff ?? data)); }
     catch (error) { if (current()) output.replaceChildren(el('p', error.message)); }
   };
-  const change = async (method, params) => {
+  const change = async (method, params, success = () => 'Registry updated.') => {
     if (!current() || active.writing) return;
     active.writing = true;
     status.textContent = 'Applying change…';
     $('close').disabled = true;
     try {
-      await rpc(active, method, params);
-      if (current()) { dialog.close(); await navigate(section); if (session === active) $('status').textContent = 'Registry updated.'; }
+      const input = typeof params === 'function' ? await params() : params;
+      if (!current()) return;
+      const result = await rpc(active, method, input);
+      if (current()) {
+        dialog.close();
+        const refresh = navigate(section);
+        const nextView = revision;
+        await refresh;
+        if (session === active && nextView === revision) $('status').textContent = success(result);
+      }
     } catch (error) { if (current()) status.textContent = error.message; }
     finally { active.writing = false; $('close').disabled = false; }
   };
@@ -371,10 +446,23 @@ async function openDetail(catalog, item) {
       const skill = await rpc(active, 'skill_info', { name });
       if (!current()) return;
       view.append(el('p', skill.description), el('h3', 'Releases'));
+      const bases = skill.versions.filter(release => ['reviewed', 'withdrawn'].includes(release.status));
+      if (bases.length) {
+        const reviewed = skill.latest_reviewed || bases[0].version;
+        action(view, 'Propose an improvement', [
+          ['Base release', 'select', true, bases.map(base => [base.version, `${base.version} · ${base.status}`]), reviewed],
+          packageField, ['Rationale', 'textarea', true], ...provenanceFields,
+        ], ([base_version, file, rationale, uri, sourceRevision]) => change('propose', async () => ({
+          skill: name, package_b64: await encodePackage(file), rationale,
+          base_version, ...provenance(uri, sourceRevision),
+        }), proposal => `Proposal ${proposal.id} submitted for review. Open Proposals to follow it.`));
+      }
       for (const release of skill.versions) {
         const { version, status } = release;
         const row = el('section', null, 'panel release'), output = el('div');
         row.append(el('h4', `${version} · ${status}`), button('Release details', () => inspect('release', { name, version }, output)));
+        row.append(button('Download release', () => downloadBundle(active, current, 'package', { name, version },
+          `${name}-${version}.tar.gz`, $('detail-status'))));
         if (skill.latest_reviewed && version !== skill.latest_reviewed) row.append(button('Compare to latest reviewed', () =>
           inspect('diff', { name, from_version: skill.latest_reviewed, to_version: version }, output)));
         row.append(output);
