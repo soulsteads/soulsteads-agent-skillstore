@@ -64,7 +64,7 @@ jobs:
           "$python" -m playwright install --with-deps --only-shell chromium
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
-            tests/test_management_browser.py tests/test_agent_library.py
+            tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py
 
       - name: Qualify installed wheel and sdist on Linux
         run: |
