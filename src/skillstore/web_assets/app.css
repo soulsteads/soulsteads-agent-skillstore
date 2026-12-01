@@ -80,6 +80,7 @@ h2 { letter-spacing: -.015em; }
   scroll-margin-top: 5rem;
 }
 .workspace-content { min-width: 0; }
+#view, #detail-title { overflow-wrap: anywhere; }
 .workspace:not(:has(#tabs:not([hidden]))) .workspace-content {
   max-width: 34rem;
   margin-inline: auto;
@@ -214,6 +215,10 @@ pre {
 }
 @media (max-width: 420px) {
   .topbar-inner, .workspace { width: calc(100% - 1.25rem); }
+  .topbar-inner { flex-wrap: wrap; padding-block: .4rem; }
+  .brand { gap: .55rem; }
+  .brand .mark { width: 2.1rem; height: 2.1rem; }
+  .topbar button { padding-inline: .5rem; }
   .workspace { margin-top: 1rem; }
   .panel, dialog { padding: 1rem; }
 }

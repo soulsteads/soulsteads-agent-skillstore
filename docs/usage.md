@@ -108,19 +108,31 @@ the normal CLI and private files, not `Environment=` values in the unit.
 
 ### Browse the registry in a browser
 
-Open the registry's HTTPS root URL and enter a Skillstore access token. Use
-**Catalog** to search skill names and descriptions, inspect versions, and
-compare releases. Use **Proposals** to see open submissions and inspect diffs,
-**Activity** to see recent registry events, and **Registry** to verify the store.
+Open the registry's HTTPS root URL and enter a Skillstore access token.
 
-The server enforces the same permissions as the CLI. Reviewers can approve or
-reject pending releases, accept or reject proposals, and withdraw reviewed
-releases. Each action requires explicit confirmation. Use the CLI to submit
-packages or proposals and manage access tokens. The UI keeps the token in
-memory only; select **Disconnect** to clear it and the displayed data.
+- **Global catalog:** Search skills, inspect and compare releases, or download
+  a version. Submit a `.tar.gz` candidate for review. From a skill with a
+  reviewed release, select a base version and propose an improvement. Source
+  metadata is recorded in the registry: do not enter credentials in a source URI.
+- **Proposals:** Inspect the submitted change. An authorized reviewer can accept
+  and publish it as a new version, or reject it. Reviewers can also approve or
+  reject pending releases and withdraw reviewed releases from the catalog.
+- **Agent skills:** Agent tokens use their own library. An explicitly designated
+  operator can select an agent library. Save a package as a new private revision,
+  inspect or download older revisions, restore an older revision as a new one,
+  or submit a specific revision for review.
+- **Skill review:** An authorized human reviewer can download and decide the
+  submitted snapshot, without access to the agent's other private revisions.
+- **Activity** and **Registry:** Inspect recent events and verify registry integrity.
+
+The server enforces the same permissions as the CLI. Submission does not confer
+review rights. Use the trusted registry host for access tokens, reviewer policy,
+and backups. Install skills into a local agent with the CLI or MCP, not from the
+registry browser. The UI keeps the token in memory only; select **Disconnect**
+to clear it and the displayed data.
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
-for `/`, `/ui/app.js`, and `/ui/app.css` to the registry alongside the existing
+for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
 RPC and health paths. Keep the existing network restrictions and authentication.
 
 ## MCP
