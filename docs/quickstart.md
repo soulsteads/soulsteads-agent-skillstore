@@ -9,8 +9,8 @@ harness, and it leaves harness configuration unchanged.
 From the [v0.2.0 release page](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.2.0), download the wheel, source archive, and `SHA256SUMS` into the same directory. The checksum file covers both archives. Verify them, then install the wheel in an activated virtual environment:
 
 ```sh
-sha256sum --strict --check SHA256SUMS
-python3 -m pip install ./soulsteads_agent_skillstore-0.2.0-py3-none-any.whl
+sha256sum --strict --check SHA256SUMS &&
+  python3 -m pip install ./soulsteads_agent_skillstore-0.2.0-py3-none-any.whl
 ```
 
 To run the checkout instead, install the revision you are evaluating:
