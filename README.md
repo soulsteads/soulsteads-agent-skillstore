@@ -1,6 +1,8 @@
+![Soulsteads Agent Skillstore](assets/banner.svg)
+
 # Soulsteads Agent Skillstore
 
-**A registry and installer for reviewed, versioned Agent Skills.** Share a
+**Review and distribute versioned agent skills. Roll back when needed.** Share a
 skill across projects or harnesses, see exactly what was approved, and choose
 when to update. Run it locally or serve a shared registry. Neither Agent Home
 nor a model account is required.
@@ -10,6 +12,12 @@ provides a Python wheel and source distribution. Follow the
 [tagged quickstart](https://github.com/soulsteads/soulsteads-agent-skillstore/blob/v0.2.0/README.md#quickstart)
 for that version. Skillstore is tested on Linux; macOS qualification is pending
 and Windows is not supported.
+
+[![Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) [![CI](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml/badge.svg)](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml)
+
+[Quickstart](#quickstart) · [Documentation](docs/usage.md) · [Architecture](docs/ARCHITECTURE.md) · [Ecosystem](https://soulsteads.github.io/soulsteads/#agent-skillstore)
+
+**[See a skill reviewed, installed, and restored without the registry](https://github.com/soulsteads/soulsteads/blob/main/examples/adoption/README.md#agent-skillstore-approve-preview-install-restore)**. The CLI installs skill files without executing them. Shared registries have a separate access setup.
 
 ## Start here
 
@@ -155,6 +163,13 @@ Only the active copy is installed in the skill root.
 See the [operator guide](docs/usage.md) for updates, proposals, local edits,
 backups, and migration, and [support and release checks](docs/support.md) for
 the exact versions tested and the limits of those checks.
+
+## Ecosystem and contributions
+
+Use Skillstore on its own or import reviewed skills into a tracked [Agent Home](https://github.com/soulsteads/soulsteads-agent-home). No model is required for review, installation, or rollback.
+See the [Soulsteads lineup](https://soulsteads.github.io/soulsteads/) for other components.
+
+For planned or in-review changes, see the [issue tracker](https://github.com/soulsteads/soulsteads-agent-skillstore/issues) and [open pull requests](https://github.com/soulsteads/soulsteads-agent-skillstore/pulls). Test changes with disposable state and include the version, platform, and a minimal reproduction. Do not include private logs, credentials, or agent files.
 
 ## License
 
