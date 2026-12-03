@@ -41,6 +41,7 @@ command -v "$DPKG_DEB" >/dev/null || { echo 'dpkg-deb is required to build the D
 mkdir -p -- "$OUT_DIR"
 OUT_DIR=$(cd -- "$OUT_DIR" && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore-deb.XXXXXXXX")
+chmod 0700 "$work"
 trap 'rm -rf -- "$work"' EXIT
 wheel_dir="$work/wheel"
 stage="$work/stage"
@@ -139,6 +140,10 @@ test ! -e "$stage/DEBIAN/preinst"
 test ! -e "$stage/DEBIAN/postinst"
 test ! -e "$stage/DEBIAN/prerm"
 test ! -e "$stage/DEBIAN/postrm"
+
+# Normalize every package directory after wheel extraction and staging. mkdir
+# modes inherit the caller's umask, but Debian archives require accessible dirs.
+find "$stage" -type d -exec chmod 0755 {} +
 
 package_file="$OUT_DIR/${PACKAGE}_${filename_version}_all.deb"
 rm -f -- "$package_file"
