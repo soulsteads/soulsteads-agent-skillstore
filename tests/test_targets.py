@@ -1,5 +1,6 @@
 import io
 import json
+import pwd
 import sys
 
 import pytest
@@ -38,6 +39,22 @@ def submit_release(store, version, body):
 
 def approve_release(store, version):
     return store.review("target-check", version, "approve", make_actor("reviewer"), "Test review")
+
+
+def test_status_reports_unresolvable_target_home(run_cli, tmp_path, monkeypatch):
+    def missing_home(name):
+        assert name == "fixture-missing-account"
+        raise KeyError(name)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(pwd, "getpwnam", missing_home)
+    expected = {"target": str(tmp_path / "skills"), "installed": [], "sessions": {}}
+    assert run_cli("status", "--no-recover", "--target", tmp_path / "skills") == expected
+    assert run_cli("status", "--no-recover", "--target", "~/skills") == expected
+    error = run_cli("status", "--no-recover", "--target", "~fixture-missing-account/skills", exit_code=64)
+    assert error == {"ok": False, "error": "usage_error", "message": "invalid target: could not determine home directory"}
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_target_plan_is_read_only(run_cli, tmp_path):
