@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import json
 import os
@@ -90,6 +91,52 @@ def test_audit_failure_cannot_publish_reviewed_state(store,monkeypatch):
     assert recovered.release("receipt-check","1.0.0")["status"]=="reviewed"
     assert recovered.verify()["ok"]
     assert sum(e["action"]=="version.approved" for e in recovered.audit())==1
+
+
+@pytest.mark.parametrize("failed_barrier", ["audit", "registry"])
+def test_review_replay_sync_failure_preserves_pending_release_and_journal(store, monkeypatch, failed_barrier):
+    store.submit(pkg.pack(tree()), "1.0.0", make_actor("author"))
+    audit = store.root / "audit.jsonl"
+    pending = store.root / "skills/receipt-check/versions/1.0.0/release.json"
+    journal = store.root / ".transaction.json"
+    pending_bytes = pending.read_bytes()
+    prior_audit = audit.read_bytes()
+    real_fsync = os.fsync
+
+    def fail_sync(path, call, *, after_audit_publish=False):
+        target = path.stat()
+
+        def fsync(fd):
+            current = os.fstat(fd)
+            if os.path.samestat(current, target) and (not after_audit_publish or audit.read_bytes() != prior_audit):
+                raise OSError(errno.EIO, "injected sync failure")
+            return real_fsync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", fsync)
+            with pytest.raises(OSError, match="injected sync failure"):
+                call()
+
+    fail_sync(store.root, lambda: store.review("receipt-check", "1.0.0", "approve", make_actor("reviewer")),
+              after_audit_publish=True)
+    journal_bytes = journal.read_bytes()
+    audit_bytes = audit.read_bytes()
+    assert pending.read_bytes() == pending_bytes
+    assert audit_bytes.startswith(prior_audit)
+    assert sum(e["action"] == "version.approved" for e in store.audit()) == 1
+
+    fail_sync(audit if failed_barrier == "audit" else store.root, lambda: LocalStore(store.root))
+    assert pending.read_bytes() == pending_bytes
+    assert journal.read_bytes() == journal_bytes
+    assert audit.read_bytes() == audit_bytes
+
+    recovered = LocalStore(store.root)
+    assert recovered.release("receipt-check", "1.0.0")["status"] == "reviewed"
+    assert recovered.verify()["ok"]
+    assert not journal.exists()
+    assert audit.read_bytes() == audit_bytes
+    assert LocalStore(store.root).verify()["ok"]
+    assert audit.read_bytes() == audit_bytes
 
 
 def test_install_recovery_after_old_tree_renamed(store,tmp_path,monkeypatch):

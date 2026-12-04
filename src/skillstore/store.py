@@ -155,11 +155,17 @@ class LocalStore:
         prev, seq = "0" * 64, 0
         lines = []
         if path.exists():
-            lines = path.read_text().splitlines()
-            if event_id:
-                found = next((json.loads(line) for line in lines if json.loads(line).get("event_id") == event_id), None)
-                if found:
-                    return found
+            with path.open() as audit:
+                lines = audit.read().splitlines()
+                if event_id:
+                    found = next((json.loads(line) for line in lines if json.loads(line).get("event_id") == event_id), None)
+                    if found:
+                        # A prior rename may be visible even though its directory
+                        # sync failed. Do not publish metadata or clear the journal
+                        # until the exact audit file and its directory are durable.
+                        os.fsync(audit.fileno())
+                        pkg.sync_directory(self.root)
+                        return found
             if lines:
                 last = json.loads(lines[-1])
                 prev, seq = last["hash"], last["seq"] + 1
