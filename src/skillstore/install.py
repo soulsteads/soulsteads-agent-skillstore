@@ -21,7 +21,12 @@ from .store import now, read_json, write_json
 
 class Installation:
     def __init__(self, target, *, require_external=False):
-        raw = Path("/" + str(Path(target).expanduser().absolute()).lstrip("/"))
+        path = Path(target)
+        try:
+            expanded = path.expanduser()
+        except RuntimeError:
+            raise UsageError("invalid target: could not determine home directory") from None
+        raw = Path("/" + str(expanded.absolute()).lstrip("/"))
         if raw == Path("/") or ".." in raw.parts or any(
             p == ".skillstore" or p.startswith(".skillstore-") for p in raw.parts
         ):
