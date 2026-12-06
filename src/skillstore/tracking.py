@@ -7,7 +7,7 @@ import stat
 
 from . import backup
 from .errors import IntegrityError, UsageError
-from .restore import _MAX_TAR_BYTES, _restore_archive
+from .restore import _MAX_ARCHIVE_BYTES, _restore_archive
 
 _PREFIX = 'snapshot-'
 _SUFFIX = '.tar.gz'
@@ -52,6 +52,7 @@ def list_snapshots(directory):
     try:
         backup._private_directory(fd)
         rows = []
+        invalid = []
         with os.scandir(fd) as entries:
             for count, entry in enumerate(entries, 1):
                 if count > _MAX_DIRECTORY_ENTRIES:
@@ -60,16 +61,26 @@ def list_snapshots(directory):
                 if not (name.startswith(_PREFIX) and name.endswith(_SUFFIX)):
                     continue  # E.g. a retained .partial or a standalone Hermes archive.
                 snapshot = name[len(_PREFIX):-len(_SUFFIX)]
-                created, digest = _snapshot_parts(snapshot)
+                try:
+                    created, digest = _snapshot_parts(snapshot)
+                except UsageError:
+                    invalid.append({'archive': name, 'code': 'usage_error'})
+                    continue
                 meta = entry.stat(follow_symlinks=False)
                 if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_uid != os.geteuid()
-                        or stat.S_IMODE(meta.st_mode) & 0o077 or not 0 < meta.st_size <= _MAX_TAR_BYTES):
+                        or stat.S_IMODE(meta.st_mode) & 0o077 or meta.st_size > _MAX_ARCHIVE_BYTES):
                     raise IntegrityError('unsafe snapshot entry in tracking directory')
+                if meta.st_size == 0:
+                    invalid.append({'archive': name, 'code': 'integrity_error'})
+                    continue
                 rows.append({'snapshot': snapshot, 'created_at': created, 'sha256': digest,
                              'size_bytes': meta.st_size})
         backup._require_current_directory(directory, fd)
         backup._private_directory(fd)
-        return {'snapshots': sorted(rows, key=lambda row: row['snapshot'], reverse=True)}
+        result = {'snapshots': sorted(rows, key=lambda row: row['snapshot'], reverse=True)}
+        if invalid:
+            result['invalid_snapshots'] = invalid
+        return result
     finally:
         os.close(fd)
 
