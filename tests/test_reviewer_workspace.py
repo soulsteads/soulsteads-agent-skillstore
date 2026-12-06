@@ -348,6 +348,41 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
 
 
 
+def test_global_catalog_keeps_applied_filters_after_release_decisions(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    for name in ('shelf-approve', 'shelf-reject', 'shelf-pending', 'unrelated-reviewed'):
+        store.submit(bundle('Catalog filter fixture.', name), '1.0.0', make_actor('author'))
+    store.review('unrelated-reviewed', '1.0.0', 'approve', make_actor('reviewer'), 'Control.')
+    reviewer_token = add_token(store.root, 'reviewer')
+
+    with running(store.root) as url, browser_api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page()
+        connect_in_browser(page, url, reviewer_token)
+        query = page.get_by_label('Name or description')
+        unreviewed = page.get_by_label('Include unreviewed')
+        query.fill('shelf')
+        unreviewed.check()
+        page.get_by_role('button', name='Apply filters').click()
+        browser_api.expect(page.locator('#status')).to_have_text('3 skills found.')
+
+        for name, decision in (('shelf-approve', 'Approve release'), ('shelf-reject', 'Reject release')):
+            card = page.locator('article').filter(has_text=name)
+            card.get_by_role('button', name='View skill').click()
+            page.locator('#detail-content summary', has_text=decision).click()
+            form = page.locator('#detail-content details[open]')
+            form.get_by_label('Review note').fill('Checked this release.')
+            form.get_by_label('Confirm this registry change').check()
+            form.get_by_role('button', name=decision, exact=True).click()
+            browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
+            browser_api.expect(query).to_have_value('shelf')
+            browser_api.expect(unreviewed).to_be_checked()
+            browser_api.expect(page.locator('article').filter(has_text='shelf-pending')).to_be_visible()
+            browser_api.expect(page.locator('article').filter(has_text='unrelated-reviewed')).to_have_count(0)
+        browser.close()
+
+
 def test_administration_search_and_counts_include_later_submission_pages(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])

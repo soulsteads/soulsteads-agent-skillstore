@@ -66,7 +66,7 @@ $('connect').addEventListener('submit', async (e) => {
   const token = $('token').value.trim();
   if (!token || session) return;
   if (!/^[\x21-\x7e]+$/.test(token)) { $('status').textContent = 'Enter a valid access token.'; return; }
-  const active = { token, controller: new AbortController() };
+  const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false } };
   session = active;
   $('token').value = '';
   $('submit').disabled = true;
@@ -121,7 +121,8 @@ async function navigate(next) {
     const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
     const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
     const filter = field(form, catalog ? 'Include unreviewed' : 'Open only', 'checkbox');
-    filter.checked = !catalog;
+    if (catalog) query.value = active.catalogFilters.query;
+    filter.checked = !catalog || active.catalogFilters.include_unreviewed;
     const submit = el('button', 'Apply filters');
     form.append(submit); view.append(form, grid);
     const load = async () => {
@@ -129,7 +130,8 @@ async function navigate(next) {
       status.textContent = 'Loading…'; grid.replaceChildren();
       try {
         const q = query.value.trim();
-        const items = catalog ? await rpc(active, 'list_skills', { query: q, include_unreviewed: filter.checked }) :
+        if (catalog) active.catalogFilters = { query: q, include_unreviewed: filter.checked };
+        const items = catalog ? await rpc(active, 'list_skills', active.catalogFilters) :
           await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(filter.checked && { status: 'open' }) });
         if (!current()) return;
         status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
