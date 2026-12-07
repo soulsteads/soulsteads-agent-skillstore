@@ -3,7 +3,10 @@
 import base64
 import json
 import mimetypes
+import re
 from urllib.parse import quote
+
+import yaml
 
 from . import package as pkg
 from .errors import NotFound, UsageError
@@ -16,6 +19,31 @@ PAGE_SIZE = 8
 RESOURCE_RELEASES_PER_PAGE = 4
 MAX_ENTRY_BYTES = 256 * 1024
 MAX_SKILL_BYTES = 16 * 1024 * 1024
+
+
+class _CoreFrontmatterLoader(yaml.SafeLoader):
+    # Keep PyYAML's safe constructors, but not its YAML 1.1 implicit types.
+    # Isolate this schema from the registry's legacy package validation.
+    yaml_implicit_resolvers = {}
+
+    def construct_yaml_int(self, node):
+        value = self.construct_scalar(node)
+        if value.startswith(('0o', '0x')):
+            return int(value, 0)
+        return int(value, 10)
+
+
+# YAML 1.2.2 core schema, §10.3.2. Register ints before floats: the
+# decimal regexes overlap. Unmatched plain scalars remain strings.
+for _tag, _pattern, _initials in (
+    ('null', r'(?:null|Null|NULL|~|)\Z', ['', '~', 'n', 'N']),
+    ('bool', r'(?:true|True|TRUE|false|False|FALSE)\Z', 'tTfF'),
+    ('int', r'(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)\Z', '-+0123456789'),
+    ('float', r'(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?'
+     r'|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))\Z', '-+.0123456789'),
+):
+    _CoreFrontmatterLoader.add_implicit_resolver('tag:yaml.org,2002:' + _tag, re.compile(_pattern), _initials)
+_CoreFrontmatterLoader.add_constructor('tag:yaml.org,2002:int', _CoreFrontmatterLoader.construct_yaml_int)
 
 
 def _name_is_valid(name):
@@ -44,7 +72,10 @@ def _load(store, name, version):
     index = pkg.manifest(files)
     if sum(item['size'] for item in index.values()) > MAX_SKILL_BYTES:
         raise NotFound('reviewed package exceeds the MCP skill size limit')
-    frontmatter, _ = pkg.parse_frontmatter(files['SKILL.md'][0])
+    try:
+        frontmatter, _ = pkg.parse_frontmatter(files['SKILL.md'][0], loader=_CoreFrontmatterLoader)
+    except ValueError:
+        raise NotFound('reviewed package does not have a supported MCP skill manifest') from None
     if frontmatter.get('name') != name or not isinstance(frontmatter.get('description'), str):
         raise NotFound('reviewed MCP skill not found')
     root = f'{PREFIX}{version}/{name}/'
