@@ -9,9 +9,16 @@
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
-  <header><div class="brand"><span class="mark" aria-hidden="true">S</span><div><small>SOULSTEADS</small><h1>Skillstore</h1></div></div><button id="disconnect" hidden>Disconnect</button></header>
-  <main>
+  <a class="skip-link" href="#workspace">Skip to workspace</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="mark" aria-hidden="true">S</span><div><small>SOULSTEADS</small><h1>Skillstore</h1></div></div>
+      <button id="disconnect" type="button" hidden>Disconnect</button>
+    </div>
+  </header>
+  <main id="workspace" class="workspace" tabindex="-1">
     <section id="connect-panel" class="panel welcome">
+      <p class="eyebrow">SKILL REGISTRY</p>
       <h2>Connect to your registry</h2>
       <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
       <form id="connect">
@@ -22,13 +29,18 @@
       <noscript><p>JavaScript is required to manage the registry.</p></noscript>
     </section>
     <nav id="tabs" aria-label="Registry sections" hidden>
-      <button data-section="catalog" aria-pressed="true">Catalog</button>
+      <button data-section="catalog" aria-pressed="true">Global catalog</button>
+      <button data-section="administration" aria-pressed="false" hidden>Administration</button>
+      <button data-section="tracked" aria-pressed="false" hidden>Agent skills</button>
+      <button data-section="tracked-review" aria-pressed="false" hidden>Skill review</button>
       <button data-section="proposals" aria-pressed="false">Proposals</button>
       <button data-section="activity" aria-pressed="false">Activity</button>
       <button data-section="registry" aria-pressed="false">Registry</button>
     </nav>
-    <p id="status" role="status"></p>
-    <section id="view" aria-label="Registry content"></section>
+    <div class="workspace-content">
+      <p id="status" role="status"></p>
+      <section id="view" aria-label="Registry content"></section>
+    </div>
   </main>
   <dialog id="detail" aria-labelledby="detail-title">
     <div class="dialog-header"><h2 id="detail-title"></h2><button type="button" id="close">Close</button></div>

@@ -53,6 +53,19 @@ jobs:
             tests/test_tracking.py \
             tests/test_lifecycle.py
 
+      - name: Verify registry browser workflows in Chromium
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/skillstore-chromium
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CI_REVISION"
+          python="$UV_PROJECT_ENVIRONMENT/bin/python"
+          uv pip install --python "$python" 'playwright==1.63.0'
+          "$python" -m playwright install --with-deps --only-shell chromium
+          "$python" -c 'import playwright.sync_api'
+          PYTHONPATH=src "$python" -m pytest -ra \
+            tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py
+
       - name: Qualify installed wheel and sdist on Linux
         run: |
           set -euo pipefail

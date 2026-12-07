@@ -265,3 +265,29 @@ def test_backup_refuses_a_symlinked_destination_without_touching_its_target(tmp_
     with pytest.raises(OSError):
         backup_hermes(str(profile), str(alias / "skills.tar.gz"))
     assert list(external.iterdir()) == []
+
+
+def test_backup_with_long_tar_paths_remains_restorable(tmp_path, monkeypatch):
+    from skillstore import backup, restore
+
+    monkeypatch.setattr(backup, '_MAX_TOTAL_BYTES', 1)
+    monkeypatch.setattr(backup, '_MAX_ENTRIES', 64)
+    profile = tmp_path / 'profile'
+    current = profile / 'skills'
+    current.mkdir(parents=True)
+    for _ in range(10):
+        current = current / ('d' * 240)
+        current.mkdir()
+    marker = current / 'marker.txt'
+    marker.write_bytes(b'x')
+    output = tmp_path / 'private'
+    output.mkdir(mode=0o700)
+    archive = output / 'skills.tar.gz'
+
+    saved = backup.backup_hermes(str(profile), str(archive))
+    recovery = tmp_path / 'recovery'
+    restore.restore_hermes(saved['archive'], saved['sha256'], str(recovery))
+
+    restored = list(recovery.rglob('marker.txt'))
+    assert len(restored) == 1 and restored[0].read_bytes() == b'x'
+    assert restore._max_expanded_tar_bytes() > backup._MAX_TOTAL_BYTES

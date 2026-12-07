@@ -21,17 +21,25 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__, package as pkg
+from ._submit import AtomicPublishUnavailable, rename_noreplace
 from .errors import Conflict, IntegrityError, NotFound, NotReviewed, PermissionDenied, UsageError, ValidationFailed
 
 FORMAT = 1
 STATUSES = ("pending", "reviewed", "rejected", "withdrawn")
+_SUBMIT_JOURNAL_KIND = "skillstore.submit-intent"
+_SUBMIT_JOURNAL_VERSION = 1
+_SUBMIT_JOURNAL_NAME = ".transaction.json"
+_SUBMIT_JOURNAL_MAX_BYTES = 4096
+_EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def now() -> str:
@@ -155,11 +163,17 @@ class LocalStore:
         prev, seq = "0" * 64, 0
         lines = []
         if path.exists():
-            lines = path.read_text().splitlines()
-            if event_id:
-                found = next((json.loads(line) for line in lines if json.loads(line).get("event_id") == event_id), None)
-                if found:
-                    return found
+            with path.open() as audit:
+                lines = audit.read().splitlines()
+                if event_id:
+                    found = next((json.loads(line) for line in lines if json.loads(line).get("event_id") == event_id), None)
+                    if found:
+                        # A prior rename may be visible even though its directory
+                        # sync failed. Do not publish metadata or clear the journal
+                        # until the exact audit file and its directory are durable.
+                        os.fsync(audit.fileno())
+                        pkg.sync_directory(self.root)
+                        return found
             if lines:
                 last = json.loads(lines[-1])
                 prev, seq = last["hash"], last["seq"] + 1
@@ -183,12 +197,17 @@ class LocalStore:
                 fh.flush()
                 os.fsync(fh.fileno())
             os.replace(temporary, path)
-            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-            try: os.fsync(directory)
-            finally: os.close(directory)
+            self._sync_audit_directory()
         finally:
             with contextlib.suppress(FileNotFoundError): os.unlink(temporary)
         return entry
+
+    def _sync_audit_directory(self, root_fd: int | None = None) -> None:
+        """Durably publish an audit replacement (kept as a testable seam)."""
+        if root_fd is None:
+            pkg.sync_directory(self.root)
+        else:
+            os.fsync(root_fd)
 
     def _commit_records(self, records, events):
         """Write-ahead metadata journal. Audit receipts precede authoritative state.
@@ -202,16 +221,587 @@ class LocalStore:
         self._recover()
 
     def _recover(self):
-        journal = self.root / ".transaction.json"
-        if not journal.exists(): return
-        transaction = read_json(journal)
+        """Complete legacy metadata journals and the closed submit-intent journal."""
+        try:
+            # Legacy records include full metadata and have no size limit.
+            # Check the compact intent's bound only after identifying its kind.
+            raw = self._read_root_regular(_SUBMIT_JOURNAL_NAME)
+        except FileNotFoundError:
+            return
+        transaction = self._strict_json(raw, "transaction journal")
+        if not isinstance(transaction, dict):
+            raise IntegrityError("transaction journal must contain an object")
+        if transaction.get("kind") == _SUBMIT_JOURNAL_KIND:
+            if len(raw) > _SUBMIT_JOURNAL_MAX_BYTES:
+                raise IntegrityError("submission intent exceeds its maximum size")
+            self._recover_submission(transaction, raw)
+            return
+        if "kind" in transaction:
+            raise IntegrityError("unknown transaction journal kind")
+        # Keep the established metadata replay format exactly as it was. New
+        # submit journals deliberately have neither of these top-level keys so
+        # older Python implementations stop before mutating anything.
         for event in transaction["events"]:
             self._audit(**event)
         for record in transaction["records"]:
             pkg._check_relpath(record["path"])
             write_json(self.root / record["path"], record["data"])
-        journal.unlink()
+        (self.root / _SUBMIT_JOURNAL_NAME).unlink()
         pkg.sync_directory(self.root)
+
+    # ------------------------------------------------ durable submit intent
+
+    @staticmethod
+    def _json_bytes(data: dict) -> bytes:
+        return (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+
+    @staticmethod
+    def _strict_json(raw: bytes, what: str):
+        def object_pairs(pairs):
+            out = {}
+            for key, value in pairs:
+                if key in out:
+                    raise ValueError(f"duplicate key {key!r}")
+                out[key] = value
+            return out
+
+        try:
+            return json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
+        except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+            raise IntegrityError(f"malformed {what}: {exc}") from exc
+
+    @staticmethod
+    def _same_file(left, right) -> bool:
+        return (
+            left.st_dev == right.st_dev
+            and left.st_ino == right.st_ino
+            and left.st_mode == right.st_mode
+            and left.st_nlink == right.st_nlink
+            and left.st_size == right.st_size
+            and left.st_mtime_ns == right.st_mtime_ns
+        )
+
+    @staticmethod
+    def _root_flags() -> int:
+        return os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+    def _open_root_fd(self) -> int:
+        return os.open(self.root, self._root_flags())
+
+    def _open_dir_at(self, parent_fd: int, name: str) -> int:
+        return os.open(name, self._root_flags(), dir_fd=parent_fd)
+
+    @staticmethod
+    def _lstat_at(parent_fd: int, name: str):
+        return os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+
+    @contextlib.contextmanager
+    def _open_regular_at(self, parent_fd: int, name: str, maximum: int | None = None):
+        before = self._lstat_at(parent_fd, name)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise IntegrityError(f"{name} is not a private regular file")
+        if maximum is not None and before.st_size > maximum:
+            raise IntegrityError(f"{name} exceeds its maximum size")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except FileNotFoundError as exc:
+            raise IntegrityError(f"{name} disappeared while it was opened") from exc
+        try:
+            opened = os.fstat(fd)
+            if not self._same_file(before, opened):
+                raise IntegrityError(f"{name} changed while it was opened")
+            yield fd, opened.st_size
+            after = os.fstat(fd)
+            try:
+                rebound = self._lstat_at(parent_fd, name)
+            except FileNotFoundError as exc:
+                raise IntegrityError(f"{name} disappeared while it was read") from exc
+            if not self._same_file(opened, after) or not self._same_file(opened, rebound):
+                raise IntegrityError(f"{name} changed while it was read")
+        finally:
+            os.close(fd)
+
+    def _read_regular_at(self, parent_fd: int, name: str, maximum: int | None = None) -> bytes:
+        with self._open_regular_at(parent_fd, name, maximum) as (fd, size):
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(size + 1)
+            if len(data) != size:
+                raise IntegrityError(f"{name} changed size while it was read")
+            return data
+
+    def _read_root_regular(self, name: str, maximum: int | None = None) -> bytes:
+        root_fd = self._open_root_fd()
+        try:
+            return self._read_regular_at(root_fd, name, maximum)
+        finally:
+            os.close(root_fd)
+
+    @staticmethod
+    def _write_all(fd: int, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write while publishing submission state")
+            view = view[written:]
+
+    def _create_regular_at(self, parent_fd: int, name: str, data: bytes, mode: int = 0o600) -> None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(name, flags, mode, dir_fd=parent_fd)
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+                raise IntegrityError(f"refusing to write non-regular {name}")
+            os.fchmod(fd, mode)
+            self._write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _sync_submission_root(self, phase: str) -> None:
+        """Fsync the root at a named submit durability boundary."""
+        root_fd = self._open_root_fd()
+        try:
+            os.fsync(root_fd)
+        finally:
+            os.close(root_fd)
+
+    @staticmethod
+    def _submission_event(release: dict, event_id: str) -> dict:
+        return {
+            "event_id": event_id,
+            "actor": release["provenance"]["submitted_by"],
+            "action": "version.submitted",
+            "subject": f"{release['name']}@{release['version']}",
+            "details": {"digest": release["digest"], "source": release["provenance"]["source"]},
+        }
+    def _make_submit_journal(self, release: dict, metadata: bytes, event_id: str,
+                             stage_identity: tuple[int, int]) -> tuple[dict, bytes]:
+        journal = {
+            "kind": _SUBMIT_JOURNAL_KIND,
+            "journal_version": _SUBMIT_JOURNAL_VERSION,
+            "name": release["name"],
+            "release_version": release["version"],
+            "stage": f".submit-{event_id}",
+            "stage_identity": list(stage_identity),
+            "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
+            "metadata_bytes": len(metadata),
+            "event_id": event_id,
+        }
+        return journal, self._json_bytes(journal)
+
+    def _validate_submit_journal(self, journal: dict) -> None:
+        keys = {
+            "kind", "journal_version", "name", "release_version", "stage", "metadata_sha256",
+            "stage_identity", "metadata_bytes", "event_id",
+        }
+        if set(journal) != keys or journal["kind"] != _SUBMIT_JOURNAL_KIND:
+            raise IntegrityError("malformed submission journal envelope")
+        if type(journal["journal_version"]) is not int or journal["journal_version"] != _SUBMIT_JOURNAL_VERSION:
+            raise IntegrityError("unsupported submission journal version")
+        name, version = journal["name"], journal["release_version"]
+        if not isinstance(name, str) or not pkg.NAME_RE.fullmatch(name):
+            raise IntegrityError("submission journal has an invalid skill name")
+        if not isinstance(version, str):
+            raise IntegrityError("submission journal has an invalid version")
+        try:
+            pkg.parse_version(version)
+        except UsageError as exc:
+            raise IntegrityError("submission journal has an invalid version") from exc
+        event_id = journal["event_id"]
+        if not isinstance(event_id, str) or not _EVENT_ID_RE.fullmatch(event_id):
+            raise IntegrityError("submission journal has an invalid event id")
+        if journal["stage"] != f".submit-{event_id}":
+            raise IntegrityError("submission journal stage does not match its event id")
+        identity = journal["stage_identity"]
+        if (not isinstance(identity, list) or len(identity) != 2
+                or any(type(value) is not int for value in identity) or identity[0] < 0 or identity[1] <= 0):
+            raise IntegrityError("submission journal has an invalid directory identity")
+        if not isinstance(journal["metadata_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", journal["metadata_sha256"]):
+            raise IntegrityError("submission journal has an invalid metadata digest")
+        if type(journal["metadata_bytes"]) is not int or journal["metadata_bytes"] <= 0:
+            raise IntegrityError("submission journal has an invalid metadata size")
+
+    def _write_submit_journal(self, journal: dict, raw: bytes) -> None:
+        self._validate_submit_journal(journal)
+        if len(raw) > _SUBMIT_JOURNAL_MAX_BYTES:
+            raise IntegrityError("submission intent exceeds its maximum size")
+        root_fd = self._open_root_fd()
+        temporary = f".submit-journal-{journal['event_id']}.tmp"
+        try:
+            try:
+                self._lstat_at(root_fd, _SUBMIT_JOURNAL_NAME)
+            except FileNotFoundError:
+                pass
+            else:
+                raise Conflict("a transaction journal is already present")
+            self._create_regular_at(root_fd, temporary, raw)
+            try:
+                rename_noreplace(root_fd, temporary, root_fd, _SUBMIT_JOURNAL_NAME)
+            except AtomicPublishUnavailable as exc:
+                raise IntegrityError(str(exc)) from exc
+        finally:
+            os.close(root_fd)
+        # A rename can be visible before this fsync. Recovery repeats the exact
+        # file+directory durability confirmation before auditing or publishing.
+        self._sync_submission_root("journal")
+
+    def _confirm_submit_journal(self, expected_raw: bytes) -> None:
+        root_fd = self._open_root_fd()
+        try:
+            with self._open_regular_at(root_fd, _SUBMIT_JOURNAL_NAME, _SUBMIT_JOURNAL_MAX_BYTES) as (fd, size):
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    if stream.read(size + 1) != expected_raw:
+                        raise IntegrityError("submission journal changed after it was admitted")
+                os.fsync(fd)
+        finally:
+            os.close(root_fd)
+        self._sync_submission_root("journal-replay")
+
+    def _mkdir_open_at(self, parent_fd: int, name: str) -> int:
+        try:
+            os.mkdir(name, 0o777, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        except FileExistsError:
+            pass
+        return self._open_dir_at(parent_fd, name)
+
+    def _stage_submission(self, stage: str, files: dict[str, tuple[bytes, bool]], metadata: bytes) -> tuple[int, int]:
+        """Materialize a complete, fsynced hidden generation before its intent."""
+        root_fd = self._open_root_fd()
+        try:
+            os.mkdir(stage, 0o777, dir_fd=root_fd)
+            os.fsync(root_fd)
+            stage_fd = self._open_dir_at(root_fd, stage)
+            try:
+                package_fd = self._mkdir_open_at(stage_fd, "package")
+                try:
+                    for rel, (content, executable) in sorted(files.items()):
+                        pkg._check_relpath(rel)
+                        parts = rel.split("/")
+                        parent_fd = os.dup(package_fd)
+                        try:
+                            for component in parts[:-1]:
+                                next_fd = self._mkdir_open_at(parent_fd, component)
+                                os.close(parent_fd)
+                                parent_fd = next_fd
+                            self._create_regular_at(parent_fd, parts[-1], content, 0o755 if executable else 0o644)
+                            os.fsync(parent_fd)
+                        finally:
+                            os.close(parent_fd)
+                    os.fsync(package_fd)
+                finally:
+                    os.close(package_fd)
+                self._create_regular_at(stage_fd, "release.json", metadata, 0o600)
+                os.fsync(stage_fd)
+                opened = os.fstat(stage_fd)
+                identity = (opened.st_dev, opened.st_ino)
+                os.fsync(root_fd)
+                self._require_submission_identity(self._lstat_at(root_fd, stage), identity)
+                return identity
+            finally:
+                os.close(stage_fd)
+        finally:
+            os.close(root_fd)
+
+    def _read_staged_tree(self, package_fd: int, manifest: dict) -> dict[str, tuple[bytes, bool]]:
+        # The exact registered paths bound the traversal, rather than imposing
+        # new depth or directory-count limits on previously valid packages.
+        if len(manifest) > pkg.MAX_FILES:
+            raise IntegrityError("staged package exceeds the file limit")
+        expected: dict[str, dict[str, bool]] = {"": {}}
+        for rel in manifest:
+            pkg._check_relpath(rel)
+            components = rel.split("/")
+            prefix = ""
+            for index, name in enumerate(components):
+                directory = index < len(components) - 1
+                if expected.setdefault(prefix, {}).setdefault(name, directory) != directory:
+                    raise IntegrityError("submission manifest has overlapping file and directory paths")
+                prefix = f"{prefix}/{name}" if prefix else name
+        files: dict[str, tuple[bytes, bool]] = {}
+        total = 0
+
+        def walk(directory_fd: int, prefix: str) -> None:
+            nonlocal total
+            children = expected[prefix]
+            names = set()
+            with os.scandir(directory_fd) as entries:
+                for entry in entries:
+                    if entry.name not in children:
+                        raise IntegrityError("staged package has an unexpected entry")
+                    names.add(entry.name)
+            if names != children.keys():
+                raise IntegrityError("staged package is missing an expected entry")
+            for name, directory in children.items():
+                rel = f"{prefix}/{name}" if prefix else name
+                if directory:
+                    child_fd = self._open_dir_at(directory_fd, name)
+                    try:
+                        walk(child_fd, rel)
+                    finally:
+                        os.close(child_fd)
+                else:
+                    entry = self._lstat_at(directory_fd, name)
+                    remaining = min(pkg.MAX_FILE_BYTES, pkg.MAX_TOTAL_BYTES - total)
+                    data = self._read_regular_at(directory_fd, name, remaining)
+                    total += len(data)
+                    files[rel] = (data, bool(entry.st_mode & 0o111))
+
+        walk(package_fd, "")
+        return files
+
+    @staticmethod
+    def _require_submission_identity(entry: os.stat_result, identity: tuple[int, int]) -> None:
+        if not stat.S_ISDIR(entry.st_mode) or (entry.st_dev, entry.st_ino) != identity:
+            raise IntegrityError("submission directory identity does not match the staged release")
+
+    def _validate_submission_directory(self, directory_fd: int, journal: dict) -> dict:
+        self._require_submission_identity(os.fstat(directory_fd), tuple(journal["stage_identity"]))
+        if set(os.listdir(directory_fd)) != {"package", "release.json"}:
+            raise IntegrityError("submission stage has an unexpected inventory")
+        raw = self._read_regular_at(directory_fd, "release.json", journal["metadata_bytes"])
+        if len(raw) != journal["metadata_bytes"] or hashlib.sha256(raw).hexdigest() != journal["metadata_sha256"]:
+            raise IntegrityError("submission metadata does not match its journal")
+        release = self._strict_json(raw, "submission metadata")
+        if not isinstance(release, dict) or not isinstance(release.get("files"), dict):
+            raise IntegrityError("submission metadata must contain a file inventory")
+        if release.get("name") != journal["name"] or release.get("version") != journal["release_version"]:
+            raise IntegrityError("submission metadata names a different release")
+        if release.get("status") != "pending" or release.get("review") is not None or release.get("withdrawal") is not None:
+            raise IntegrityError("submission metadata is not an unreviewed release")
+        provenance = release.get("provenance")
+        if not isinstance(provenance, dict) or provenance.get("store_id") != self.config()["store_id"]:
+            raise IntegrityError("submission metadata belongs to a different store")
+        if provenance.get("origin") != {"type": "submission"}:
+            raise IntegrityError("submission metadata has an invalid origin")
+        actor = provenance.get("submitted_by")
+        if (not isinstance(actor, dict) or set(actor) != {"actor", "kind", "authenticated"}
+                or type(actor["authenticated"]) is not bool or "source" not in provenance):
+            raise IntegrityError("submission metadata has invalid audit provenance")
+        package_fd = self._open_dir_at(directory_fd, "package")
+        try:
+            files = self._read_staged_tree(package_fd, release["files"])
+        finally:
+            os.close(package_fd)
+        if pkg.manifest(files) != release["files"] or pkg.tree_digest(files) != release.get("digest"):
+            raise IntegrityError("submission package does not match the recorded inventory and digest")
+        pkg.require_valid(files, expected_name=journal["name"])
+        return release
+
+    def _open_version_parent(self, journal: dict, create: bool) -> int | None:
+        root_fd = self._open_root_fd()
+        try:
+            skills_fd = self._open_dir_at(root_fd, "skills")
+            try:
+                try:
+                    name_fd = self._open_dir_at(skills_fd, journal["name"])
+                except FileNotFoundError:
+                    if not create:
+                        return None
+                    os.mkdir(journal["name"], 0o777, dir_fd=skills_fd)
+                    os.fsync(skills_fd)
+                    # Preserve the store's first-use durability contract for
+                    # callers that observe directory durability through pkg.
+                    pkg.sync_directory(self.root / "skills" / journal["name"])
+                    pkg.sync_directory(self.root / "skills")
+                    name_fd = self._open_dir_at(skills_fd, journal["name"])
+                try:
+                    try:
+                        return self._open_dir_at(name_fd, "versions")
+                    except FileNotFoundError:
+                        if not create:
+                            return None
+                        os.mkdir("versions", 0o777, dir_fd=name_fd)
+                        os.fsync(name_fd)
+                        pkg.sync_directory(self.root / "skills" / journal["name"] / "versions")
+                        pkg.sync_directory(self.root / "skills" / journal["name"])
+                        return self._open_dir_at(name_fd, "versions")
+                finally:
+                    os.close(name_fd)
+            finally:
+                os.close(skills_fd)
+        finally:
+            os.close(root_fd)
+
+    def _submission_locations(self, journal: dict) -> tuple[bool, bool]:
+        root_fd = self._open_root_fd()
+        try:
+            try:
+                stage_st = self._lstat_at(root_fd, journal["stage"])
+            except FileNotFoundError:
+                stage_exists = False
+            else:
+                if not stat.S_ISDIR(stage_st.st_mode):
+                    raise IntegrityError("submission stage is not a directory")
+                stage_exists = True
+        finally:
+            os.close(root_fd)
+        parent_fd = self._open_version_parent(journal, create=False)
+        if parent_fd is None:
+            return stage_exists, False
+        try:
+            try:
+                destination = self._lstat_at(parent_fd, journal["release_version"])
+            except FileNotFoundError:
+                return stage_exists, False
+            if not stat.S_ISDIR(destination.st_mode):
+                raise IntegrityError("submission destination is not a directory")
+            return stage_exists, True
+        finally:
+            os.close(parent_fd)
+
+    def _validate_stage(self, journal: dict) -> dict:
+        root_fd = self._open_root_fd()
+        try:
+            stage_fd = self._open_dir_at(root_fd, journal["stage"])
+            try:
+                return self._validate_submission_directory(stage_fd, journal)
+            finally:
+                os.close(stage_fd)
+        finally:
+            os.close(root_fd)
+
+    def _validate_destination(self, journal: dict) -> dict:
+        parent_fd = self._open_version_parent(journal, create=False)
+        if parent_fd is None:
+            raise IntegrityError("submission destination parent is missing")
+        try:
+            destination_fd = self._open_dir_at(parent_fd, journal["release_version"])
+            try:
+                return self._validate_submission_directory(destination_fd, journal)
+            finally:
+                os.close(destination_fd)
+        finally:
+            os.close(parent_fd)
+
+    def _sync_version_parent(self, journal: dict) -> None:
+        parent_fd = self._open_version_parent(journal, create=False)
+        if parent_fd is None:
+            raise IntegrityError("submission destination parent is missing")
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+
+    def _sync_matching_submission_audit(self, expected: dict) -> bool:
+        root_fd = self._open_root_fd()
+        try:
+            try:
+                self._lstat_at(root_fd, "audit.jsonl")
+            except FileNotFoundError:
+                return False
+            match = False
+            with self._open_regular_at(root_fd, "audit.jsonl") as (fd, remaining):
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    while remaining:
+                        line = stream.readline(remaining + 1)
+                        if not line or len(line) > remaining:
+                            raise IntegrityError("audit log changed size while it was read")
+                        remaining -= len(line)
+                        if not line.strip():
+                            continue
+                        entry = self._strict_json(line, "audit entry")
+                        if not isinstance(entry, dict):
+                            raise IntegrityError("audit entry must contain an object")
+                        if entry.get("event_id") != expected["event_id"]:
+                            continue
+                        if match:
+                            raise IntegrityError("submission audit event id is not unique")
+                        actual = {
+                            "event_id": entry.get("event_id"),
+                            "actor": {"actor": entry.get("actor"), "kind": entry.get("actor_kind"),
+                                      "authenticated": entry.get("authenticated")},
+                            "action": entry.get("action"),
+                            "subject": entry.get("subject"),
+                            "details": entry.get("details"),
+                        }
+                        if self._json_bytes(actual) != self._json_bytes(expected) or entry.get("hash") != _entry_hash(entry):
+                            raise IntegrityError("submission audit event does not match its journal")
+                        match = True
+                if match:
+                    os.fsync(fd)
+            if match:
+                self._sync_audit_directory(root_fd)
+        finally:
+            os.close(root_fd)
+        return match
+
+    def _ensure_submission_audit(self, event: dict, *, allow_append: bool) -> None:
+        if not self._sync_matching_submission_audit(event):
+            if not allow_append:
+                raise IntegrityError("published submission has no durable matching audit event")
+            self._audit(event["actor"], event["action"], event["subject"], event["details"], event["event_id"])
+            if not self._sync_matching_submission_audit(event):
+                raise IntegrityError("submission audit event was not durably published")
+
+    def _clear_submission_journal(self, raw: bytes) -> None:
+        root_fd = self._open_root_fd()
+        try:
+            if self._read_regular_at(root_fd, _SUBMIT_JOURNAL_NAME, _SUBMIT_JOURNAL_MAX_BYTES) != raw:
+                raise IntegrityError("submission journal changed before completion")
+            os.unlink(_SUBMIT_JOURNAL_NAME, dir_fd=root_fd)
+        finally:
+            os.close(root_fd)
+        self._sync_submission_root("journal-cleared")
+
+    def _recover_submission(self, journal: dict, raw: bytes) -> dict:
+        self._validate_submit_journal(journal)
+        # Never allow a merely visible rename to authorize the audit/publication
+        # sequence. A failed confirmation leaves the closed intent untouched.
+        self._confirm_submit_journal(raw)
+        stage_exists, destination_exists = self._submission_locations(journal)
+        if stage_exists and destination_exists:
+            raise Conflict("submission recovery found both its stage and immutable destination")
+        if not stage_exists and not destination_exists:
+            raise IntegrityError("submission recovery found neither stage nor destination")
+        if destination_exists:
+            release = self._validate_destination(journal)
+            # A post-rename replay must prove the earlier audit; it may not turn
+            # an unaudited orphan into a valid publication.
+            self._ensure_submission_audit(self._submission_event(release, journal["event_id"]), allow_append=False)
+            self._sync_submission_root("publish-source-replay")
+            self._sync_version_parent(journal)
+            self._validate_destination(journal)
+            self._clear_submission_journal(raw)
+            return release
+        release = self._validate_stage(journal)
+        self._ensure_submission_audit(self._submission_event(release, journal["event_id"]), allow_append=True)
+        stage_exists, destination_exists = self._submission_locations(journal)
+        if not stage_exists or destination_exists:
+            raise Conflict("submission stage or destination changed before publication")
+        parent_fd = self._open_version_parent(journal, create=True)
+        assert parent_fd is not None
+        root_fd = self._open_root_fd()
+        try:
+            stage = journal["stage"]
+            version = journal["release_version"]
+            identity = tuple(journal["stage_identity"])
+            stage_fd = self._open_dir_at(root_fd, stage)
+            try:
+                self._validate_submission_directory(stage_fd, journal)
+                self._require_submission_identity(self._lstat_at(root_fd, stage), identity)
+                try:
+                    # A trailing slash requires a directory at the syscall,
+                    # so even a late symlink substitution cannot be renamed.
+                    rename_noreplace(root_fd, stage + "/", parent_fd, version)
+                except FileExistsError as exc:
+                    raise Conflict(f"{journal['name']}@{version} already exists; versions are immutable, choose a new version") from exc
+                except (AtomicPublishUnavailable, NotADirectoryError) as exc:
+                    raise IntegrityError("cannot atomically publish the staged submission directory") from exc
+                self._require_submission_identity(self._lstat_at(parent_fd, version), identity)
+            finally:
+                os.close(stage_fd)
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+        # Both changed parents must be durable before the intent can disappear.
+        self._sync_submission_root("publish-source")
+        self._sync_version_parent(journal)
+        release = self._validate_destination(journal)
+        self._clear_submission_journal(raw)
+        return release
 
     def audit(self, limit: int = 50, subject: str | None = None) -> list[dict]:
         path = self.root / "audit.jsonl"
@@ -232,9 +822,18 @@ class LocalStore:
         pkg.parse_version(version)
         return self.root / "skills" / name / "versions" / version
 
-    def _releases(self, name: str) -> list[dict]:
+    def _releases(self, name: str, *, missing_ok: bool = False) -> list[dict]:
         d = self.root / "skills" / name / "versions"
-        if not pkg.NAME_RE.match(name or "") or not d.is_dir():
+        if not pkg.NAME_RE.match(name or ""):
+            raise NotFound(f"no skill named {name!r} in the store")
+        if missing_ok:
+            # Only an absent skill entry is an empty comparison. An existing
+            # entry with missing versions or invalid metadata is still an error.
+            try:
+                d.parent.lstat()
+            except FileNotFoundError:
+                return []
+        if not d.is_dir():
             raise NotFound(f"no skill named {name!r} in the store")
         out = [read_json(p / "release.json") for p in d.iterdir() if not p.name.startswith(".") and (p / "release.json").is_file()]
         return sorted(out, key=lambda r: pkg.parse_version(r["version"]))
@@ -366,15 +965,24 @@ class LocalStore:
         name = report["name"]
         with self._lock():
             vdir = self._version_dir(name, version)
-            if vdir.exists():
+            if os.path.lexists(vdir):
                 raise Conflict(f"{name}@{version} already exists; versions are immutable, choose a new version")
-            release = self._write_release(name, version, files, report, actor, source, changelog, origin={"type": "submission"})
-            self._audit(actor, "version.submitted", f"{name}@{version}", {"digest": release["digest"], "source": release["provenance"]["source"]})
-        return release
+            release = self._release_record(name, version, files, report, actor, source, changelog, origin={"type": "submission"})
+            event_id = secrets.token_hex(16)
+            metadata = self._json_bytes(release)
+            # The hidden stage is complete and durable before its closed intent
+            # can become visible. It is deliberately outside skills/ so readers
+            # never observe an empty public skill during a failed submission.
+            stage_identity = self._stage_submission(f".submit-{event_id}", files, metadata)
+            journal, raw = self._make_submit_journal(release, metadata, event_id, stage_identity)
+            # Do not make a staged tree authoritative until the replay reader
+            # admits it under the same inventory and identity rules.
+            self._validate_stage(journal)
+            self._write_submit_journal(journal, raw)
+            return self._recover_submission(journal, raw)
 
-    def _write_release(self, name, version, files, report, actor, source, changelog, origin, status="pending", review=None) -> dict:
-        vdir = self._version_dir(name, version)
-        release = {
+    def _release_record(self, name, version, files, report, actor, source, changelog, origin, status="pending", review=None) -> dict:
+        return {
             "name": name,
             "version": version,
             "status": status,
@@ -393,6 +1001,10 @@ class LocalStore:
             "review": review,
             "withdrawal": None,
         }
+
+    def _write_release(self, name, version, files, report, actor, source, changelog, origin, status="pending", review=None) -> dict:
+        vdir = self._version_dir(name, version)
+        release = self._release_record(name, version, files, report, actor, source, changelog, origin, status, review)
         staging = vdir.parent / f".{version}.{secrets.token_hex(4)}.tmp"
         try:
             pkg.write_tree(files, staging / "package")

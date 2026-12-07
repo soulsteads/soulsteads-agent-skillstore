@@ -1,8 +1,10 @@
+import base64
 import os
 import threading
 
 import pytest
 
+from skillstore.agent_library import AgentLibrary
 from skillstore import package as pkg
 from skillstore.server import add_token, make_server
 from skillstore.store import LocalStore, make_actor
@@ -28,9 +30,28 @@ def test_browser_operator_visual_contract(tmp_path):
                     page.goto(f'http://127.0.0.1:{server.server_port}/')
                     assert page.locator('header').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(20, 33, 58)'
                     assert page.locator('body').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(245, 247, 251)'
+                    browser_api.expect(page.get_by_role('navigation', name='Registry sections')).not_to_be_visible()
                     page.get_by_label('Skillstore access token').fill(reviewer)
                     page.get_by_role('button', name='Connect', exact=True).click()
                     browser_api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
+                    nav = page.get_by_role('navigation', name='Registry sections')
+                    catalog = nav.locator('[data-section="catalog"]')
+                    browser_api.expect(catalog).to_have_attribute('aria-pressed', 'true')
+                    assert catalog.evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(238, 237, 255)'
+                    nav_box = nav.bounding_box()
+                    view_box = page.get_by_role('region', name='Registry content').bounding_box()
+                    assert nav_box is not None and view_box is not None
+                    if width >= 1024:
+                        assert nav_box['x'] + nav_box['width'] < view_box['x']
+                        assert nav.evaluate("el => getComputedStyle(el).position") == 'sticky'
+                    else:
+                        assert nav_box['y'] + nav_box['height'] < view_box['y']
+                        assert nav_box['x'] + nav_box['width'] <= width
+                    proposals = nav.get_by_role('button', name='Proposals', exact=True)
+                    proposals.click()
+                    browser_api.expect(proposals).to_have_attribute('aria-pressed', 'true')
+                    browser_api.expect(page.get_by_role('heading', name='Proposal queue')).to_be_visible()
+                    catalog.click()
                     page.get_by_label('Include unreviewed').check()
                     page.get_by_role('button', name='Apply filters').click()
                     disconnect = page.get_by_role('button', name='Disconnect', exact=True)
@@ -45,10 +66,16 @@ def test_browser_operator_visual_contract(tmp_path):
                     page.get_by_role('button', name='View skill').click()
                     browser_api.expect(page.locator('#detail-title')).to_have_text('sample-skill')
                     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
-                    page.keyboard.press('Tab')
-                    page.keyboard.press('Shift+Tab')
-                    browser_api.expect(page.locator('#close')).to_be_focused()
-                    focus = page.locator('#close').evaluate("node => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineColor]; }")
+                    # Wait for the asynchronous detail controls before traversing the modal.
+                    browser_api.expect(page.locator('#detail-content summary', has_text='Approve release')).to_be_visible()
+                    close = page.locator('#close')
+                    for _ in range(20):
+                        page.keyboard.press('Tab')
+                        if close.evaluate('button => button === document.activeElement'):
+                            break
+                    else:
+                        pytest.fail('Close is not reachable by keyboard')
+                    focus = close.evaluate("node => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineColor]; }")
                     assert focus == ['solid', '3px', 'rgb(67, 56, 202)']
                     page.close()
                 browser.close()
@@ -112,7 +139,7 @@ def test_browser_review_and_withdraw(tmp_path):
                 form.get_by_role('button', name='Reject proposal').click()
                 browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
                 assert store.proposal(proposal['id'])['status'] == 'rejected'
-                page.get_by_role('button', name='Catalog', exact=True).click()
+                page.get_by_role('navigation', name='Registry sections').locator('[data-section="catalog"]').click()
                 page.get_by_role('button', name='View skill').click()
                 page.locator('summary', has_text='Withdraw release').click()
                 form = page.locator('details[open]')
@@ -122,6 +149,303 @@ def test_browser_review_and_withdraw(tmp_path):
                 browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
                 assert store.release('sample-skill', '1.0.0')['status'] == 'withdrawn'
                 assert page.evaluate('Object.keys(localStorage).length + Object.keys(sessionStorage).length') == 0
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_browser_publishes_package_and_proposal_with_review(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    author = add_token(store.root, 'author')
+    reviewer = add_token(store.root, 'reviewer')
+
+    def bundle(title):
+        return pkg.pack({'SKILL.md': (
+            f'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# {title}\n'.encode(), False,
+        )})
+
+    initial, proposed = bundle('Original'), bundle('Proposed clarification')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page(viewport={'width': 390, 'height': 844})
+                page.set_default_timeout(5000)
+                page.goto(f'http://127.0.0.1:{server.server_port}/')
+
+                def connect(token):
+                    page.get_by_label('Skillstore access token').fill(token)
+                    page.get_by_role('button', name='Connect', exact=True).click()
+
+                def action(label):
+                    details = page.locator('details').filter(has=page.get_by_text(label, exact=True))
+                    details.locator('summary').click()
+                    return details
+
+                def upload(form, contents):
+                    form.get_by_label('Skill package (.tar.gz)').set_input_files({
+                        'name': 'sample-skill.tar.gz', 'mimeType': 'application/gzip', 'buffer': contents,
+                    })
+
+                def submit(form, label):
+                    form.get_by_label('Confirm this registry change').check()
+                    form.get_by_role('button', name=label, exact=True).click()
+
+                connect(author)
+                package = action('Submit release candidate')
+                upload(package, initial)
+                package.get_by_label('Release version').fill('1.0.0')
+                package.get_by_label('Source URI').fill('https://example.org/skills.git')
+                package.get_by_label('Source revision').fill('fixture-revision')
+                package.get_by_role('button', name='Submit release candidate', exact=True).click()
+                assert store.list_skills(include_unreviewed=True) == []
+                submit(package, 'Submit release candidate')
+                browser_api.expect(page.locator('#status')).to_contain_text('1.0.0 submitted for review')
+                release = store.release('sample-skill', '1.0.0')
+                assert release['status'] == 'pending'
+                assert release['provenance']['submitted_by']['actor'] == 'author'
+                assert release['provenance']['source']['revision'] == 'fixture-revision'
+
+                page.get_by_role('button', name='Disconnect').click()
+                connect(reviewer)
+                page.get_by_label('Include unreviewed').check()
+                page.get_by_role('button', name='Apply filters').click()
+                page.get_by_role('button', name='View skill').click()
+                submit(action('Approve release'), 'Approve release')
+                browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
+                assert store.release('sample-skill', '1.0.0')['status'] == 'reviewed'
+
+                page.get_by_role('button', name='Disconnect').click()
+                connect(author)
+                page.get_by_role('button', name='View skill').click()
+                proposal = action('Propose an improvement')
+                upload(proposal, proposed)
+                proposal.get_by_label('Rationale').fill('Explain the sample more clearly.')
+                submit(proposal, 'Propose an improvement')
+                browser_api.expect(page.locator('#status')).to_contain_text('submitted for review')
+                (record,) = store.list_proposals(skill='sample-skill')
+                assert record['status'] == 'open' and record['base_version'] == '1.0.0'
+
+                page.get_by_role('button', name='Disconnect').click()
+                connect(reviewer)
+                page.get_by_role('button', name='Proposals', exact=True).click()
+                page.get_by_role('button', name='Review proposal').click()
+                page.get_by_role('button', name='Show proposed changes').click()
+                browser_api.expect(page.locator('#detail-content pre').last).to_contain_text('Proposed clarification')
+                acceptance = action('Accept and publish proposal')
+                acceptance.get_by_label('Release version').fill('1.1.0')
+                submit(acceptance, 'Accept and publish proposal')
+                browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
+                published = store.release('sample-skill', '1.1.0')
+                assert published['status'] == 'reviewed'
+                assert published['provenance']['origin']['proposal_id'] == record['id']
+                page.get_by_role('button', name='Global catalog', exact=True).click()
+                page.get_by_role('button', name='View skill').click()
+                row = page.get_by_role('heading', name='1.1.0 · reviewed').locator('xpath=..')
+                with page.expect_download() as downloaded:
+                    row.get_by_role('button', name='Download release').click()
+                assert downloaded.value.suggested_filename == 'sample-skill-1.1.0.tar.gz'
+                assert pkg.unpack(downloaded.value.path().read_bytes()) == pkg.unpack(proposed)
+                assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def test_browser_restores_private_revision_as_new(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    agent = AgentLibrary(store, {'actor': 'browser-agent', 'kind': 'agent', 'authenticated': True})
+
+    def bundle(title):
+        files = {'SKILL.md': (f'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# {title}\n'.encode(), False)}
+        return base64.b64encode(pkg.pack(files)).decode()
+
+    agent.tracked_save(bundle('Original'), 0)
+    agent.tracked_save(bundle('Current'), 1)
+    owner_key = add_token(store.root, 'browser-agent', 'agent')
+    operator_key = add_token(store.root, 'operator', tracked_operator=True)
+
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page(viewport={'width': 1280, 'height': 900})
+                page.set_default_timeout(5000)
+                page.goto(f'http://127.0.0.1:{server.server_port}/')
+                nav = page.get_by_role('navigation', name='Registry sections')
+                token_field = page.get_by_label('Skillstore access token')
+                connect = page.get_by_role('button', name='Connect', exact=True)
+                disconnect = page.get_by_role('button', name='Disconnect', exact=True)
+                library = nav.get_by_role('button', name='Agent skills', exact=True)
+
+                token_field.fill(operator_key)
+                connect.click()
+                library.click()
+                browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+                page.get_by_label('Agent ID', exact=True).fill('browser-agent')
+                page.get_by_role('button', name='Open agent library').click()
+                page.get_by_role('button', name='Show revisions').click()
+                page.get_by_role('heading', name='Revision 1').wait_for()
+
+                revision_one = page.get_by_role('heading', name='Revision 1').locator('xpath=..')
+                with page.expect_download() as pending_download:
+                    revision_one.get_by_role('button', name='Download revision').click()
+                assert pending_download.value.suggested_filename == 'sample-skill-r1.tar.gz'
+
+                restore_label = 'Restore revision 1 as new saved revision'
+                details = page.locator('details').filter(has=page.get_by_text(restore_label, exact=True))
+                details.locator('summary').click()
+                details.get_by_role('button', name=restore_label, exact=True).click()
+                assert [item['revision'] for item in agent.tracked_history(name='sample-skill')] == [2, 1]
+                details.get_by_role('checkbox', name='Confirm this registry change').check()
+                details.get_by_role('button', name=restore_label, exact=True).click()
+                page.get_by_text('Restored revision 1 as revision 3.', exact=True).wait_for()
+                history = agent.tracked_history(name='sample-skill')
+                assert [item['revision'] for item in history] == [3, 2, 1]
+                assert history[0]['saved_by'] == 'operator'
+                assert agent.tracked_package('sample-skill', 3) == agent.tracked_package('sample-skill', 1)
+
+                # Submit revision 1, then make a new private edit before reviewing.
+                disconnect.click()
+                token_field.fill(owner_key)
+                connect.click()
+                library.click()
+                browser_api.expect(page.get_by_label('Agent ID', exact=True)).to_have_count(0)
+                page.get_by_role('button', name='Show revisions').click()
+                revision_one = page.get_by_role('heading', name='Revision 1').locator('xpath=..')
+                submission = revision_one.locator('details').filter(has_text='Submit for global review')
+                submission.locator('summary').click()
+                submission.get_by_label('Global version').fill('2.0.0')
+                submission.get_by_label('Confirm this registry change').check()
+                submission.get_by_role('button', name='Submit for global review').click()
+                browser_api.expect(page.locator('#status')).to_have_text('sample-skill 2.0.0: pending.')
+                agent.tracked_save(bundle('New private draft'), 3)
+
+                disconnect.click()
+                token_field.fill(add_token(store.root, 'reader'))
+                connect.click()
+                browser_api.expect(nav).to_be_visible()
+                browser_api.expect(library).to_have_count(0)
+                browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+                disconnect.click()
+
+                token_field.fill(add_token(store.root, 'reviewer'))
+                connect.click()
+                nav.get_by_role('button', name='Skill review').click()
+                browser_api.expect(library).to_have_count(0)
+                ticket = page.locator('article').filter(has=page.get_by_role('heading', name='sample-skill 2.0.0'))
+                browser_api.expect(ticket.get_by_text('browser-agent · revision 1 · submitted by browser-agent')).to_be_visible()
+                with page.expect_download() as downloaded:
+                    ticket.get_by_role('button', name='Download submitted version').click()
+                submitted_bytes = downloaded.value.path().read_bytes()
+                assert pkg.unpack(submitted_bytes) == pkg.unpack(base64.b64decode(bundle('Original')))
+                ticket.get_by_role('button', name='Open agent review').click()
+                approval = page.locator('#detail-content details').filter(has_text='Approve and publish globally')
+                approval.locator('summary').click()
+                approval.get_by_label('Confirm this registry change').check()
+                approval.get_by_role('button', name='Approve and publish globally').click()
+                browser_api.expect(page.get_by_text('No agent revisions awaiting review.')).to_be_visible()
+                published = store.release('sample-skill', '2.0.0')
+                assert published['status'] == 'reviewed'
+                assert published['review']['reviewer'] == 'reviewer'
+                assert pkg.unpack(store.package('sample-skill', '2.0.0')) == pkg.unpack(submitted_bytes)
+                assert agent.tracked_history(name='sample-skill')[0]['revision'] == 4
+
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize('phase', ['package-read', 'save-response', 'list-readback'])
+def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    agent = AgentLibrary(store, {'actor': 'browser-agent', 'kind': 'agent', 'authenticated': True})
+
+    def bundle(title):
+        return pkg.pack({'SKILL.md': (
+            f'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# {title}\n'.encode(), False,
+        )})
+
+    agent.tracked_save(base64.b64encode(bundle('Original')).decode(), 0)
+    agent.tracked_save(base64.b64encode(bundle('Current')).decode(), 1)
+    key = add_token(store.root, 'browser-agent', 'agent')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page()
+                page.set_default_timeout(5000)
+                origin = f'http://127.0.0.1:{server.server_port}'
+                page.goto(origin)
+                page.get_by_label('Skillstore access token').fill(key)
+                page.get_by_role('button', name='Connect', exact=True).click()
+                nav = page.get_by_role('navigation', name='Registry sections')
+                nav.get_by_role('button', name='Agent skills').click()
+                page.get_by_role('button', name='Show revisions').click()
+                label = 'Restore revision 1 as new saved revision'
+                details = page.locator('details').filter(has=page.get_by_text(label, exact=True))
+                details.locator('summary').click()
+                details.get_by_label('Confirm this registry change').check()
+                restore = details.get_by_role('button', name=label, exact=True)
+                restore_button = restore.element_handle()
+                method = {'package-read': 'tracked_package', 'save-response': 'tracked_save',
+                          'list-readback': 'tracked_list'}[phase]
+                held = []
+
+                def hold_request(route):
+                    if route.request.post_data_json['method'] == method and not held:
+                        held.append((route, route.fetch()))
+                        page.evaluate('() => { window.fixtureResponseHeld = true; }')
+                    else:
+                        route.continue_()
+
+                page.route(f'{origin}/v1/rpc', hold_request)
+                restore.click()
+                page.wait_for_function('() => window.fixtureResponseHeld === true')
+                assert restore_button.evaluate('button => button.disabled')
+                route, response = held[0]
+                if phase == 'save-response':
+                    # The restore committed, but the browser hasn't received the acknowledgment.
+                    assert agent.tracked_history(name='sample-skill')[0]['revision'] == 3
+                    page.get_by_role('button', name='Show revisions').click()
+                    route.fulfill(response=response)
+                    page.wait_for_function('(button) => !button.disabled', arg=restore_button)
+                    browser_api.expect(page.locator('#view article > p').filter(has_text='Revision 3')).to_be_visible()
+                    browser.close()
+                    return
+
+                if phase == 'list-readback':
+                    # The restore write has resolved, but its list refresh is still pending.
+                    page.get_by_label('Skill package (.tar.gz)').set_input_files({
+                        'name': 'sample-skill.tar.gz', 'mimeType': 'application/gzip', 'buffer': bundle('Another edit'),
+                    })
+                    page.get_by_label('Current revision (0 for a new skill)').fill('3')
+                    save = page.get_by_role('button', name='Save private revision')
+                    assert agent.tracked_history(name='sample-skill')[0]['revision'] == 3
+                    save.click()
+                    assert save.is_enabled(), 'A second write started before the first readback completed'
+
+                nav.get_by_role('button', name='Catalog').click()
+                status = page.locator('#status')
+                browser_api.expect(status).to_have_text('0 skills found.')
+                assert len(held) == 1, 'Expected exactly one deferred response'
+                route.fulfill(response=response)
+                page.wait_for_function('(button) => !button.disabled', arg=restore_button)
+                expected_revisions = [2, 1] if phase == 'package-read' else [3, 2, 1]
+                assert [item['revision'] for item in agent.tracked_history(name='sample-skill')] == expected_revisions
+                browser_api.expect(status).to_have_text('0 skills found.')
                 browser.close()
         finally:
             server.shutdown()

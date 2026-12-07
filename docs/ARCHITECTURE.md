@@ -106,9 +106,23 @@ operator previews an exact reviewed version, then installs it into one target.
 There is no automatic update service. A later rollback restores a locally
 retained version without contacting the registry, but still refuses local
 changes or active registered sessions. A pending target transaction is recovered
-at the target; a pending registry metadata transaction is recovered when the
-store is opened. Neither process turns a failed operation into proof that no
-bytes changed.
+at the target; a pending registry transaction is recovered when the store is
+opened. Neither process turns a failed operation into proof that no bytes
+changed.
+
+For a submission, the registry stages the package and release record. A compact,
+versioned journal identifies that directory and records the length and checksum of
+the exact release record; it does not carry a second copy of the inventory. The
+registry makes the matching audit entry durable before publishing the pending
+release. This submission path requires a Linux filesystem with atomic
+no-replace rename support. After an interruption, run
+`soulsteads-skillstore --store <registry-path> verify` on the original registry
+with a build that supports submission recovery, before copying or migrating it.
+Recovery checks the staged directory's filesystem identity as well as its
+contents. If the version is present afterward, it remains immutable. Older
+builds may refuse to open or write to the registry while the journal is present.
+Do not remove the journal or its staged files to bypass recovery. This does not
+repair unaudited releases left behind by older builds without a journal.
 
 Tracking-only mode follows a different path. It archives a selected skills tree
 into an owner-private snapshot directory and restores only to a new recovery

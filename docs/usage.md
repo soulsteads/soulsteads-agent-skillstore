@@ -5,7 +5,7 @@ registry and a first install. For tested versions, see [support](support.md).
 
 ## Choose the workflow before running a command
 
-Skillstore has three intentionally separate operator paths. Choose one based on
+Skillstore has separate operator paths. Choose one based on
 the authority you need; a backup is not a release, and a registry release is
 not an automatic local update.
 
@@ -14,6 +14,7 @@ not an automatic local update.
 | Share a package as an installable release | Registry submit, independent review, then exact-version preview/install | An authorized reviewer approves the exact digest; target recovery uses the local receipt, snapshots, and transaction record |
 | Replace a locally managed skill target | `preview`, `install`, `rollback`, or `uninstall` against that target | The operator selects the exact reviewed version; a registered session or local edits block replacement |
 | Keep private history of a skills tree | `tracking backup` and `tracking restore` | The tree owner controls snapshots; restore writes a new recovery directory and never publishes or merges into a live target |
+| Keep version history for an individual agent in the central registry | [Agent skills](#agent-skills-and-global-approval) | The owner or a designated operator saves private revisions; only an independent review can publish a submitted revision globally |
 
 Use [tracked Agent Homes](#tracked-agent-homes) for a Home-owned import rather
 than generic target management. The architecture explains these boundaries;
@@ -107,19 +108,37 @@ the normal CLI and private files, not `Environment=` values in the unit.
 
 ### Browse the registry in a browser
 
-Open the registry's HTTPS root URL and enter a Skillstore access token. Use
-**Catalog** to search skill names and descriptions, inspect versions, and
-compare releases. Use **Proposals** to see open submissions and inspect diffs,
-**Activity** to see recent registry events, and **Registry** to verify the store.
+Open the registry's HTTPS root URL and enter a Skillstore access token.
 
-The server enforces the same permissions as the CLI. Reviewers can approve or
-reject pending releases, accept or reject proposals, and withdraw reviewed
-releases. Each action requires explicit confirmation. Use the CLI to submit
-packages or proposals and manage access tokens. The UI keeps the token in
-memory only; select **Disconnect** to clear it and the displayed data.
+- **Global catalog:** Search skills, inspect and compare releases, or download
+  a version. Submit a `.tar.gz` candidate for review. From a skill with a
+  reviewed release, select a base version and propose an improvement. Source
+  metadata is recorded in the registry: do not enter credentials in a source URI.
+- **Proposals:** Inspect the submitted change. An authorized reviewer can accept
+  and publish it as a new version, or reject it. Reviewers can also approve or
+  reject pending releases and withdraw reviewed releases from the catalog.
+- **Agent skills:** Agent tokens use their own library. An explicitly designated
+  operator can select an agent library. Save a package as a new private revision,
+  inspect or download older revisions, restore an older revision as a new one,
+  or submit a specific revision for review.
+- **Skill review:** An authorized human reviewer can download and decide the
+  submitted snapshot, without access to the agent's other private revisions.
+- **Administration:** Reviewers can work through pending catalog releases, open
+  proposals, and submitted agent revisions in one queue. Use **Load more agent
+  submissions** to continue through the queue. Search and counts cover only
+  loaded agent submissions until the last page. Reviewers can also verify
+  registry integrity and filter audit entries by subject (up to 100 per request).
+- **Activity** and **Registry:** Inspect recent events and verify registry integrity.
+
+The server enforces the same permissions as the CLI. Submission does not confer
+review rights. Each review decision requires explicit confirmation, and the
+server checks reviewer permission again when it receives the decision. Use the
+trusted registry host for access tokens, reviewer policy, and backups. Manage
+local installations with the CLI or MCP, not the registry browser. The UI keeps
+the token in memory only; select **Disconnect** to clear it and the displayed data.
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
-for `/`, `/ui/app.js`, and `/ui/app.css` to the registry alongside the existing
+for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
 RPC and health paths. Keep the existing network restrictions and authentication.
 
 ## MCP
@@ -393,6 +412,62 @@ can contain them. Backups are not encrypted or uploaded by Skillstore; don't
 put them in a public or synced directory. There is no automatic schedule or
 deletion of old snapshots. If a disk error leaves an incomplete recovery
 directory, inspect it and retry using a different output path.
+
+## Agent skills and global approval
+
+An agent token can read and update its own library. Give a human a separate
+operator token to manage any agent's library. A reviewer token without that
+grant can only see revisions explicitly submitted for review, not the agent's
+library. These checks apply to the HTTP API even if anonymous global reads are
+enabled. The `--actor` option cannot select another identity over HTTP.
+
+From the registry host, mint the operator token into a new private file:
+
+```sh
+soulsteads-skillstore --store ./registry token operator \
+  --tracked-operator --token-file ./operator.token
+```
+
+Use the registry's authenticated dashboard: **Agent skills** lets an agent
+work in its own library and an operator choose an agent by ID. Upload a
+validated Skillstore `.tar.gz` package, or save a local skill directory with
+the CLI. Every save names the revision it was based on (use `0` for a new
+skill); stale updates are refused rather than overwriting another person's
+work. Earlier revisions can be downloaded as archives. Saving a skill does
+not read or update the agent's home and does not publish or install anything.
+
+With `SKILLSTORE_STORE` set to the registry URL and `SKILLSTORE_TOKEN` supplied
+from the agent's or operator's private credential source:
+
+```sh
+soulsteads-skillstore tracked save ./demo-skill --expected-revision 0
+soulsteads-skillstore tracked history demo-skill
+soulsteads-skillstore tracked get demo-skill 1 ./demo-skill-r1.tar.gz
+soulsteads-skillstore tracked submit demo-skill 1 1.0.0
+```
+
+Operators pass `--owner AGENT_ID` to those commands. Reviewers use **Skill
+review** in the dashboard, or `tracked reviews`, `tracked review-get ID OUTPUT`,
+and `tracked decide ID approve|reject`.
+
+Skill lists, revision histories, and the pending review queue return up to 200
+rows at a time. In the dashboard, use **Load more skills**, **Load older
+revisions**, or **Load more submissions**. In the CLI, continue from the last
+row of a full page with `tracked list --after-name NAME`, `tracked history NAME
+--before-revision REVISION`, or `tracked reviews --after-id ID`. The corresponding
+RPC parameters are `after_name`, `before_revision`, and `after_id`.
+
+Only the submitted revision can be
+reviewed. Neither the submitter nor the revision's author can approve their
+own work under the default review policy. Later private edits don't change a
+global release. Approved releases use the ordinary catalog and explicit
+preview/install commands. Does not change the standalone local `tracking`
+backup commands or expose private libraries through the MCP catalog.
+
+The central registry keeps the private library under `agent-library/`. Include
+it in a private, consistent registry backup, with the registry quiesced or
+using SQLite's backup API for the database. Don't copy a running SQLite file
+alone or distribute the private library with catalog exports.
 
 ## Track skills from Git
 

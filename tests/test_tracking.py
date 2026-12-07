@@ -137,3 +137,18 @@ def test_restore_does_not_open_unsafe_snapshot_names_or_targets(tmp_path, paths,
         rejected(run(tmp_path, vault, 'list'), 'integrity_error')
         rejected(run(tmp_path, vault, 'restore', snapshot, '--output', recovery / 'staged'))
     assert outside.read_bytes() == before and not (recovery / 'staged').exists()
+
+
+def test_list_keeps_healthy_snapshots_when_one_archive_is_empty(tmp_path, paths):
+    skills, vault, _ = paths
+    (skills / 'note.md').write_text('backup content')
+    backed_up = ok(run(tmp_path, vault, 'backup', '--skills-root', skills))
+
+    corrupt_name = 'snapshot-20000101T000000000000Z-' + '0' * 64 + '.tar.gz'
+    corrupt_path = vault / corrupt_name
+    corrupt_path.write_bytes(b'')
+    corrupt_path.chmod(0o600)
+
+    result = ok(run(tmp_path, vault, 'list'))
+    assert [row['snapshot'] for row in result['snapshots']] == [backed_up['snapshot']]
+    assert result['invalid_snapshots'] == [{'archive': corrupt_name, 'code': 'integrity_error'}]
