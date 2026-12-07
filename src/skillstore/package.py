@@ -240,7 +240,7 @@ def verify_digest(files: dict[str, tuple[bytes, bool]], expected: str, what: str
 # ---------------------------------------------------------------- validation
 
 
-def parse_frontmatter(skill_md: bytes) -> tuple[dict, str]:
+def parse_frontmatter(skill_md: bytes, *, loader=yaml.SafeLoader) -> tuple[dict, str]:
     """Return ``(frontmatter, body)``; raises ``ValueError`` with a reason."""
     try:
         text = skill_md.decode("utf-8")
@@ -255,7 +255,7 @@ def parse_frontmatter(skill_md: bytes) -> tuple[dict, str]:
     except StopIteration:
         raise ValueError("SKILL.md frontmatter is not closed with '---'")
     try:
-        data = yaml.safe_load("\n".join(lines[1:end]))
+        data = yaml.load("\n".join(lines[1:end]), Loader=loader)
     except yaml.YAMLError as exc:
         raise ValueError(f"SKILL.md frontmatter is not valid YAML: {exc}")
     if not isinstance(data, dict):

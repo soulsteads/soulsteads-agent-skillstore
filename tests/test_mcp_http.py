@@ -131,6 +131,38 @@ def test_opt_in_skills_serve_exact_reviewed_files(http, registry):
     assert registry.audit() == audit
 
 
+@pytest.mark.parametrize('http', [True], indirect=True)
+def test_skill_frontmatter_uses_yaml_12_scalar_types(http, registry):
+    port, token = http
+    source = (b'---\nname: scalar-types\ndescription: YAML scalar fixture.\n'
+              b'metadata: {on: yes, quoted: "off", date: 2026-01-01, pinned: "012"}\n'
+              b'example: [true, false, null, 012, 0o12, 0x12, 1e2]\n'
+              b'---\nFixture instructions.\n')
+    registry.submit(pkg.pack({'SKILL.md': (source, False)}), '1.0.0', make_actor('author'))
+    registry.review('scalar-types', '1.0.0', 'approve', make_actor('reviewer'), 'Reviewed fixture')
+
+    def call(method, **params):
+        headers = modern_headers(method, params)
+        if method == 'resources/read':
+            headers['Mcp-Name'] = params['uri']
+        status, _, message = request(port, token, modern_rpc(method, params), headers=headers)
+        assert status == 200
+        assert 'result' in message, message.get('error')
+        return message['result']
+
+    uri = 'skill://versions/1.0.0/scalar-types/SKILL.md'
+    direct = call('skills/get', uri=uri)['skill']
+    listed = next(skill for skill in call('skills/list')['skills'] if skill['uri'] == uri)
+    assert direct == listed
+    contents, = call('resources/read', uri=uri)['contents']
+    assert contents['text'].encode() == source
+    assert direct['frontmatter']['metadata'] == {'on': 'yes', 'quoted': 'off',
+                                                  'date': '2026-01-01', 'pinned': '012'}
+    values = direct['frontmatter']['example']
+    assert values == [True, False, None, 12, 10, 18, 100.0]
+    assert [type(value) for value in values] == [bool, bool, type(None), int, int, int, float]
+
+
 def test_cli_exposes_a_dedicated_listener_command():
     from skillstore.cli import parser
 
