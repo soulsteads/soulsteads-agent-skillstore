@@ -114,7 +114,7 @@ Version: $debian_version
 Section: utils
 Priority: optional
 Architecture: all
-Maintainer: Soulsteads
+Maintainer: Soulsteads <soulsteads@gmail.com>
 Depends: $DEPENDS
 Recommends: $RECOMMENDS
 Description: Reviewed local Agent Skills registry and installer
