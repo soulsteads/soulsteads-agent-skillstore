@@ -38,7 +38,7 @@ def test_builder_creates_a_self_contained_debian_payload(tmp_path):
     version = subprocess.check_output([dpkg_deb, "-f", str(packages[0]), "Version"], text=True).strip()
     filename_version = version.replace(":", "%3a")
     assert packages[0].name == f"soulsteads-agent-skillstore_{filename_version}_all.deb"
-    assert "Maintainer: Soulsteads" in control.splitlines()
+    assert "Maintainer: Soulsteads <soulsteads@gmail.com>" in control.splitlines()
     assert "Depends: python3 (>= 3.11), python3-yaml (>= 6.0)" in control
     listing = subprocess.check_output([dpkg_deb, "-c", str(packages[0])], text=True)
     assert "./usr/bin/soulsteads-skillstore" in listing
