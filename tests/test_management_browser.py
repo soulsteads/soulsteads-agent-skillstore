@@ -76,7 +76,7 @@ def test_browser_operator_visual_contract(tmp_path):
                     else:
                         pytest.fail('Close is not reachable by keyboard')
                     focus = close.evaluate("node => { const style = getComputedStyle(node); return [style.outlineStyle, style.outlineWidth, style.outlineColor]; }")
-                    assert focus == ['solid', '3px', 'rgb(67, 56, 202)']
+                    assert focus == ['solid', '3px', 'rgb(18, 97, 193)']
                     page.close()
                 browser.close()
         finally:
