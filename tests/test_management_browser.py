@@ -29,7 +29,7 @@ def test_browser_operator_visual_contract(tmp_path):
                     page.set_default_timeout(5000)
                     page.goto(f'http://127.0.0.1:{server.server_port}/')
                     assert page.locator('header').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(20, 33, 58)'
-                    assert page.locator('body').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(245, 247, 251)'
+                    assert page.locator('body').evaluate("node => getComputedStyle(node).backgroundColor") == 'rgb(243, 245, 247)'
                     browser_api.expect(page.get_by_role('navigation', name='Registry sections')).not_to_be_visible()
                     page.get_by_label('Skillstore access token').fill(reviewer)
                     page.get_by_role('button', name='Connect', exact=True).click()
