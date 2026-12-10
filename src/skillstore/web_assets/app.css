@@ -307,3 +307,27 @@ pre {
   button, input, textarea, .panel, dialog, nav { border-color: CanvasText; }
   #tabs button[aria-pressed=true] { border-color: Highlight; }
 }
+
+
+/* Soulsteads shared Gateway visual language */
+:root {
+  --soul-canvas: #f3f5f7;
+  --soul-surface: #fff;
+  --soul-text: #152333;
+  --soul-secondary: #526274;
+  --soul-border: #d8e0e8;
+  --soul-accent: #146254;
+  --soul-accent-hover: #0d5146;
+  --soul-soft: #e8f3ef;
+  --soul-focus: #1261c1;
+  --soul-rail: #132131;
+  color-scheme: light;
+}
+html { background: var(--soul-canvas); }
+body { color: var(--soul-text); background: var(--soul-canvas); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--soul-accent); }
+a:hover { color: var(--soul-accent-hover); }
+button, input, select, textarea { font: inherit; }
+:where(button, input, select, textarea, a, [tabindex]):focus-visible { outline: 3px solid var(--soul-focus); outline-offset: 2px; }
+.documentation-link { display: inline-flex; align-items: center; margin: .75rem; padding: .45rem .75rem; border: 1px solid var(--soul-border); border-radius: .5rem; background: var(--soul-surface); font-weight: 600; }
+@media (max-width: 40rem) { .documentation-link { margin: .5rem; } }
