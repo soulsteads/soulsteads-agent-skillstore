@@ -1,5 +1,35 @@
 # Soulsteads Agent Skillstore
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml)
+
+[Documentation](docs/usage.md)
+
+**Find, review, and reuse agent skills from a versioned local catalog.** Skillstore makes shared skills easier to discover while keeping storage and publishing under your control.
+
+**Scope:** Skillstore is for reviewing and distributing versioned skills; [Home](https://github.com/soulsteads/soulsteads-agent-home) keeps local skill files in place. Use Skillstore when you need a reviewed version others can discover; start with the [usage guide](docs/usage.md) to publish or install one.
+
+[Usage guide](docs/usage.md) · [Architecture](docs/ARCHITECTURE.md) · [Support](docs/support.md)
+
+## What you can do
+
+- Submit a skill for review and approve an exact package version.
+- Find an approved release, preview what it will install, and install it into your agent’s workspace.
+- Use [Agent Home](https://github.com/soulsteads/soulsteads-agent-home) to maintain the files and settings of an individual agent; use Skillstore to review and distribute shared skill versions.
+
+## Try it
+
+Start with the read-only help to see available commands and safe next steps:
+
+```sh
+python -m skillstore --help
+```
+
+## Guides
+
+[Usage guide](docs/usage.md) · [Architecture](docs/ARCHITECTURE.md) · [Support](docs/support.md)
+
+
 **A registry and installer for reviewed, versioned Agent Skills.** Share a
 skill across projects or harnesses, see exactly what was approved, and choose
 when to update. Run it locally or serve a shared registry. Neither Agent Home
