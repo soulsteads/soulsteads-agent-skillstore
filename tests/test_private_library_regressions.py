@@ -176,7 +176,7 @@ def test_pending_save_locks_editor_and_card_shortcuts(library_site):
 
 
 def test_operator_can_page_owner_suggestions_and_open_exact_id(tmp_path):
-    from playwright.sync_api import expect, sync_playwright
+    browser_api = pytest.importorskip('playwright.sync_api')
     from skillstore.agent_library import AgentLibrary
 
     root = tmp_path / 'registry'
@@ -194,11 +194,11 @@ def test_operator_can_page_owner_suggestions_and_open_exact_id(tmp_path):
         thread.start()
         try:
             url = f'http://127.0.0.1:{server.server_port}'
-            with sync_playwright() as pw:
+            with browser_api.sync_playwright() as pw:
                 browser, page = open_library(pw, url, token, wait_skill=False)
-                expect(page.locator('#tracked-agent-ids option')).to_have_count(200)
+                browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(200)
                 page.get_by_role('button', name='Load more agent IDs').click()
-                expect(page.locator('#tracked-agent-ids option')).to_have_count(201)
+                browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(201)
                 assert page.locator('#tracked-agent-ids option').last.get_attribute('value') == 'qa-agent-201'
                 field = page.get_by_label('Agent ID')
                 field.fill('qa-agent-201')
