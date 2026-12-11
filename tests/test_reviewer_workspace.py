@@ -441,3 +441,29 @@ def test_administration_search_and_counts_include_later_submission_pages(tmp_pat
             browser_api.expect(more).to_be_visible()
             browser_api.expect(title).to_have_count(0)
             browser.close()
+
+
+def test_browser_audit_subject_filter_stays_usable_at_tablet_widths(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    reviewer = add_token(store.root, 'reviewer')
+    with running(store.root) as url, browser_api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        try:
+            page = browser.new_page(viewport={'width': 820, 'height': 844})
+            page.goto(url)
+            page.get_by_label('Skillstore access token').fill(reviewer)
+            page.get_by_role('button', name='Connect', exact=True).click()
+            page.get_by_role('button', name='Administration', exact=True).click()
+            subject = page.get_by_label('Audit subject filter')
+            for width in (320, 761, 820, 1024, 1440):
+                page.set_viewport_size({'width': width, 'height': 844})
+                browser_api.expect(subject).to_be_visible()
+                assert subject.bounding_box()['width'] >= 144, f'Audit subject is cramped at {width}px'
+                assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+
+            subject.fill('sample-skill')
+            page.get_by_role('button', name='Load audit entries').click()
+            browser_api.expect(page.get_by_text('0 audit entries (limit 25).')).to_be_visible()
+        finally:
+            browser.close()

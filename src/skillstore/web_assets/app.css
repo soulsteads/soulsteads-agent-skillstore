@@ -227,9 +227,9 @@ pre {
 .admin-operation { min-width: 0; }
 .admin-operation > p:not(.admin-read-status) { color: var(--ss-muted); }
 .admin-read-status { min-height: 1.55rem; margin: .75rem 0 0; color: var(--ss-muted); }
-.admin-audit-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(10rem, .5fr) auto; align-items: end; gap: .6rem; }
+.admin-audit-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); align-items: end; gap: .6rem; }
 .admin-audit-form label { min-width: 0; margin: 0; }
-.admin-audit-form button { margin-bottom: .3rem; }
+.admin-audit-form button { justify-self: start; margin-bottom: .3rem; }
 #admin-integrity-result pre, #admin-audit-result pre { margin: .75rem 0 0; }
 .review-toolbar { align-items: end; margin-bottom: 1rem; }
 .review-toolbar label { flex: 1 1 18rem; margin: 0; }
@@ -285,7 +285,7 @@ pre {
 @media (max-width: 760px) {
   .admin-operations { grid-template-columns: 1fr; }
   .admin-audit-form { grid-template-columns: 1fr; }
-  .admin-audit-form button { justify-self: start; margin-bottom: 0; }
+  .admin-audit-form button { margin-bottom: 0; }
   .review-queues { grid-template-columns: 1fr; }
 }
 @media (max-width: 420px) {
