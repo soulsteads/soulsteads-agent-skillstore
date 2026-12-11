@@ -46,6 +46,10 @@ def available_tools(source, backup=None):
             *([BACKUP_TOOL] if backup is not None else [])]
 
 
+SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2024-11-05")
+LEGACY_PROTOCOL_VERSION = "2024-11-05"
+
+
 def initialize_result(protocol_version):
     return {"protocolVersion": protocol_version, "capabilities": {"tools": {}},
             "serverInfo": {"name": "skillstore", "version": __version__}}
@@ -105,7 +109,7 @@ def call(store,target,name,args,*,source=None,actor=None,backup=None):
     return getattr(target,op)(store,**args)
 
 
-def serve(store,target,*,source=None,actor=None,backup=None):
+def serve(store,target,*,source=None,actor=None,backup=None,store_error=None):
     for line in sys.stdin:
         request=None
         try:
@@ -114,14 +118,26 @@ def serve(store,target,*,source=None,actor=None,backup=None):
             if "id" not in request: continue
             method=request.get("method")
             if method=="initialize":
-                result=initialize_result("2024-11-05")
+                params = request.get("params") or {}
+                requested = params.get("protocolVersion") if isinstance(params, dict) else None
+                protocol = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else (
+                    LEGACY_PROTOCOL_VERSION if requested is None else SUPPORTED_PROTOCOL_VERSIONS[0]
+                )
+                result=initialize_result(protocol)
             elif method=="ping": result={}
             elif method=="tools/list": result={"tools":available_tools(source,backup)}
             elif method=="tools/call":
                 params=request.get("params",{})
                 try:
-                    data=call(store,target,params.get("name"),params.get("arguments",{}),source=source,actor=actor,backup=backup)
-                    result=tool_result(data)
+                    name = params.get("name")
+                    arguments = params.get("arguments", {})
+                    validate_arguments(available_tools(source, backup), name, arguments)
+                    if store is None and name not in ("skillstore_status", "skillstore_rollback", "skillstore_uninstall"):
+                        result=tool_result({"ok":False,"error":"store_unavailable",
+                                            "message":store_error or "configured skill store is unavailable"}, error=True)
+                    else:
+                        data=call(store,target,name,params.get("arguments",{}),source=source,actor=actor,backup=backup)
+                        result=tool_result(data)
                 except SkillstoreError as exc:
                     result=tool_result(exc.to_dict(), error=True)
                 except (OSError,ValueError,KeyError,TypeError) as exc:

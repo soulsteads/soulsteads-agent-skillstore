@@ -199,6 +199,29 @@ def test_operator_can_manage_other_agents_but_reviewer_cannot(tmp_path):
             operator._call('tracked_list', owner='alpha')
 
 
+def test_tracked_owners_has_bounded_continuation(tmp_path):
+    root = tmp_path / 'registry'
+    LocalStore.init(root)
+    operator_key = add_token(root, 'operator', tracked_operator=True)
+    with running(root) as url:
+        operator = RemoteStore(url, operator_key)
+        library = __import__('skillstore.agent_library', fromlist=['AgentLibrary']).AgentLibrary
+        store = LocalStore(root)
+        actor = {'authenticated': True, 'kind': 'human', 'actor': 'operator', 'tracked_operator': True}
+        owners = library(store, actor)
+        with owners._db(write=True) as db:
+            db.executemany('INSERT INTO revisions VALUES (?, ?, 1, ?, ?, ?, ?, ?)',
+                [(f'qa-agent-{i:03}', 'demo', str(i), '', 'operator', '2026-01-01T00:00:00Z', b'x')
+                 for i in range(1, 202)])
+        first = operator._call('tracked_owners')
+        assert first == [f'qa-agent-{i:03}' for i in range(1, 201)]
+        second = operator._call('tracked_owners', after_owner=first[-1])
+        assert second == ['qa-agent-201']
+        assert operator._call('tracked_owners', after_owner=second[-1]) == []
+        with pytest.raises(UsageError, match='agent/actor ID must'):
+            operator._call('tracked_owners', after_owner='not a valid ID')
+
+
 def test_submit_pins_a_revision_and_only_review_publishes_it(tmp_path):
     root = tmp_path / 'registry'
     LocalStore.init(root, ['reviewer', 'operator'])

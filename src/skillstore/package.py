@@ -34,15 +34,18 @@ SECRET_PATTERNS = [
     ("private key block", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("AWS access key id", re.compile(rb"\bAKIA[0-9A-Z]{16}\b")),
 ]
-SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
+SEMVER_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?")
 
 
 # ---------------------------------------------------------------- versions
 
 
-def parse_version(version: str) -> tuple:
-    """Return a sortable key for a ``MAJOR.MINOR.PATCH[-prerelease]`` version."""
-    m = SEMVER_RE.match(version or "")
+_RECORDED_VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
+
+
+def parse_version(version: str, *, recorded: bool = False) -> tuple:
+    """Return a sortable key; use legacy syntax only to read existing releases."""
+    m = (_RECORDED_VERSION_RE.match if recorded else SEMVER_RE.fullmatch)(version or "")
     if not m:
         raise UsageError(f"invalid version {version!r}: expected MAJOR.MINOR.PATCH[-prerelease]")
     major, minor, patch, pre = m.groups()
@@ -58,8 +61,8 @@ def parse_version(version: str) -> tuple:
     return (int(major), int(minor), int(patch), pre_key)
 
 
-def is_prerelease(version: str) -> bool:
-    return parse_version(version)[3] != (1,)
+def is_prerelease(version: str, *, recorded: bool = False) -> bool:
+    return parse_version(version, recorded=recorded)[3] != (1,)
 
 
 # ---------------------------------------------------------------- file trees
@@ -417,19 +420,29 @@ def diff_trees(
     for rel in sorted(set(added) | set(removed) | set(modified)):
         a, a_exe = old.get(rel, (b"", False))
         b, b_exe = new.get(rel, (b"", False))
+        if rel in added and not b:
+            chunks.append(f"Added empty file: {rel}\n")
+        elif rel in removed and not a:
+            chunks.append(f"Removed empty file: {rel}\n")
+        if rel in old and rel in new and a_exe != b_exe:
+            chunks.append(f"Mode change {rel}: {'755' if a_exe else '644'} -> {'755' if b_exe else '644'}\n")
+        if a == b:
+            continue
         if not (_is_text(a) and _is_text(b)):
             chunks.append(f"Binary file {rel} differs\n")
             continue
-        if a == b and a_exe != b_exe:
-            chunks.append(f"Mode change {rel}: {'755' if a_exe else '644'} -> {'755' if b_exe else '644'}\n")
-            continue
-        chunks.extend(
-            difflib.unified_diff(
-                a.decode().splitlines(keepends=True),
-                b.decode().splitlines(keepends=True),
-                fromfile=f"{old_label}/{rel}" if rel in old else "/dev/null",
-                tofile=f"{new_label}/{rel}" if rel in new else "/dev/null",
-            )
-        )
-    text = "".join(c if c.endswith("\n") else c + "\n" for c in chunks)
+        # Unified diff uses LF as the line delimiter, including for CRLF files.
+        def lines(content):
+            *complete, tail = content.decode().split("\n")
+            return [line + "\n" for line in complete] + ([tail] if tail else [])
+
+        for line in difflib.unified_diff(
+            lines(a), lines(b),
+            fromfile=f"{old_label}/{rel}" if rel in old else "/dev/null",
+            tofile=f"{new_label}/{rel}" if rel in new else "/dev/null",
+        ):
+            chunks.append(line)
+            if not line.endswith("\n"):
+                chunks.append("\n\\ No newline at end of file\n")
+    text = "".join(chunks)
     return {"added": added, "removed": removed, "modified": modified, "changed": bool(added or removed or modified), "diff": text}

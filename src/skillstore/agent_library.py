@@ -140,12 +140,14 @@ class AgentLibrary:
         db.execute(f'PRAGMA application_id={_APP_ID}')
         db.execute('PRAGMA user_version=1')
 
-    def tracked_owners(self):
+    def tracked_owners(self, after_owner=None):
         if not self.operator:
             raise PermissionDenied('only the designated operator can list agent libraries')
+        after = '' if after_owner is None else actor_id(after_owner)
         with self._db() as db:
-            return [row[0] for row in db.execute('SELECT DISTINCT owner FROM revisions ORDER BY owner LIMIT ?',
-                                                 (_MAX_ROWS,))] if db else []
+            return [row[0] for row in db.execute(
+                'SELECT DISTINCT owner FROM revisions WHERE owner>? ORDER BY owner LIMIT ?',
+                (after, _MAX_ROWS))] if db else []
 
     def tracked_access(self):
         human = self.actor['kind'] == 'human'

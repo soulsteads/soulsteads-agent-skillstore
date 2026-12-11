@@ -407,7 +407,7 @@ class LocalStore:
         if not isinstance(version, str):
             raise IntegrityError("submission journal has an invalid version")
         try:
-            pkg.parse_version(version)
+            pkg.parse_version(version, recorded=True)
         except UsageError as exc:
             raise IntegrityError("submission journal has an invalid version") from exc
         event_id = journal["event_id"]
@@ -809,7 +809,7 @@ class LocalStore:
     def _version_dir(self, name: str, version: str) -> Path:
         if not pkg.NAME_RE.match(name or ""):
             raise UsageError(f"invalid skill name {name!r}")
-        pkg.parse_version(version)
+        pkg.parse_version(version, recorded=True)
         return self.root / "skills" / name / "versions" / version
 
     def _releases(self, name: str, *, missing_ok: bool = False) -> list[dict]:
@@ -826,12 +826,12 @@ class LocalStore:
         if not d.is_dir():
             raise NotFound(f"no skill named {name!r} in the store")
         out = [read_json(p / "release.json") for p in d.iterdir() if not p.name.startswith(".") and (p / "release.json").is_file()]
-        return sorted(out, key=lambda r: pkg.parse_version(r["version"]))
+        return sorted(out, key=lambda r: pkg.parse_version(r["version"], recorded=True))
 
     @staticmethod
     def _latest_reviewed(releases: list[dict]) -> dict | None:
         reviewed = [r for r in releases if r["status"] == "reviewed"]
-        stable = [r for r in reviewed if not pkg.is_prerelease(r["version"])]
+        stable = [r for r in reviewed if not pkg.is_prerelease(r["version"], recorded=True)]
         pool = stable or reviewed
         return pool[-1] if pool else None
 
@@ -864,7 +864,7 @@ class LocalStore:
     # ------------------------------------------------------------ discovery
 
     def list_skills(self, query: str | None = None, include_unreviewed: bool = False) -> list[dict]:
-        terms = (query or "").lower().split()
+        terms = (query or "").casefold().split()
         out = []
         for name in self._skill_names():
             releases = self._releases(name)
@@ -872,7 +872,7 @@ class LocalStore:
             if not latest and not include_unreviewed:
                 continue
             shown = latest or releases[-1]
-            haystack = f"{name} {shown.get('description', '')}".lower()
+            haystack = f"{name} {shown.get('description', '')}".casefold()
             if any(t not in haystack for t in terms):
                 continue
             out.append(
@@ -909,10 +909,10 @@ class LocalStore:
             if not latest:
                 raise NotReviewed(f"skill {name!r} has no reviewed version yet")
             return latest
-        pkg.parse_version(version)
         for r in releases:
             if r["version"] == version:
                 return r
+        pkg.parse_version(version)
         raise NotFound(f"skill {name!r} has no version {version}")
 
     def _tree(self, name: str, version: str) -> dict:
@@ -1170,6 +1170,7 @@ class LocalStore:
             if decision == "accept":
                 if not version:
                     raise UsageError("accepting a proposal requires the version to publish it as")
+                pkg.parse_version(version)
                 skill = rec["skill"]
                 files = self._proposal_tree(proposal_id)  # digest verified
                 report = pkg.require_valid(files, expected_name=skill)  # validation re-run

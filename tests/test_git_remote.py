@@ -18,8 +18,8 @@ from skillstore.errors import NotFound
 from skillstore.store import LocalStore
 
 
-@pytest.fixture
-def sources(tmp_path, monkeypatch):
+@pytest.fixture(params=['sha1', 'sha256'])
+def sources(request, tmp_path, monkeypatch):
     for key in os.environ.copy():
         if key.startswith(('GIT_', 'SKILLSTORE_GIT_')):
             monkeypatch.delenv(key)
@@ -27,7 +27,10 @@ def sources(tmp_path, monkeypatch):
     monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
     repo = tmp_path / 'checkout'
     repo.mkdir()
-    run_git(repo, 'init', '-qb', 'main')
+    init = ['init', '-qb', 'main']
+    if request.param == 'sha256':
+        init.insert(1, '--object-format=sha256')
+    run_git(repo, *init)
     skill = repo / 'skills' / 'demo'
     skill.mkdir(parents=True)
     commit_skill(repo, 'First version.')
@@ -174,7 +177,8 @@ def test_remote_ref_refresh_and_content_digest(sources, git_remote, monkeypatch)
     assert report['recorded_revision'] == revision
     tagged = succeeded(invoke(store, *status, '--revision', 'refs/tags/v1.0.0'))
     assert tagged['revision'] == revision and not tagged['content_changed']
-    again = succeeded(invoke(store, 'submit-git', 'skills/demo', '1.1.0', '--revision', after))
+    again_revision = after if len(after) == 40 else 'refs/heads/main'
+    again = succeeded(invoke(store, 'submit-git', 'skills/demo', '1.1.0', '--revision', again_revision))
     assert again['status'] == 'pending' and again['files']['SKILL.md']['sha256'] == digest
     assert again['provenance']['source']['revision'] == after
     before = requests.copy()

@@ -51,7 +51,10 @@ jobs:
             tests/test_service.py \
             tests/test_targets.py \
             tests/test_tracking.py \
-            tests/test_lifecycle.py
+            tests/test_lifecycle.py \
+            tests/test_issue_regressions.py \
+            tests/test_git_remote.py \
+            tests/test_mcp_stdio.py
 
       - name: Verify registry browser workflows in Chromium
         env:
@@ -64,7 +67,8 @@ jobs:
           "$python" -m playwright install --with-deps --only-shell chromium
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
-            tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py
+            tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py \
+            tests/test_private_library_regressions.py tests/test_review_regressions.py
 
       - name: Qualify installed wheel and sdist on Linux
         run: |

@@ -371,7 +371,7 @@ async function reviewerAdministration(view, status, active, current) {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'CATALOG RELEASE', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
           el('p', item.description), el('p', 'Pending independent review.', 'queue-meta'),
-          button('Open release review', () => openDetail(true, item), 'primary'));
+          button('Open release review', () => openDetail(true, item, item.version), 'primary'));
         return card;
       }),
       queueSection('Open proposals', 'No open proposal matches this search.', proposals, item => {
@@ -459,7 +459,7 @@ async function reviewerAdministration(view, status, active, current) {
 // Tracked collection RPCs return up to 200 rows; a full page can be continued.
 const TRACKED_PAGE_SIZE = 200;
 async function trackedPages({ active, current, target, status, method, params = {}, cursor,
-  label, empty, render }) {
+  label, empty, render, onPage }) {
   let next;
   const more = button(label, () => load());
   async function load() {
@@ -468,27 +468,32 @@ async function trackedPages({ active, current, target, status, method, params = 
     try {
       const items = await rpc(active, method, { ...params, ...next });
       if (!current()) return;
+      if (onPage) onPage(items, !next);
       const page = document.createDocumentFragment();
       if (!items.length && !next) page.append(el('p', empty));
       for (const item of items) page.append(render(item));
       target.insertBefore(page, more.parentNode === target ? more : null);
       status.textContent = '';
+      delete status.dataset.tone;
       if (items.length === TRACKED_PAGE_SIZE) {
         next = cursor(items.at(-1));
         if (!more.parentNode) target.append(more);
       } else {
         more.remove();
       }
+      return true;
     } catch (error) {
       if (current()) {
         status.textContent = error.message;
+        status.dataset.tone = 'error';
         if (!more.parentNode) target.append(more);
       }
+      return false;
     } finally {
       more.disabled = false;
     }
   }
-  await load();
+  return await load();
 }
 
 async function trackedLibrary(view, status, active, current) {
@@ -506,14 +511,27 @@ async function trackedLibrary(view, status, active, current) {
       active.owner = target.value.trim();
       navigate('tracked');
     });
-    try {
-      const owners = await rpc(active, 'tracked_owners');
+    const options = el('datalist'); options.id = 'tracked-agent-ids';
+    let nextOwner = null;
+    const appendOwners = async (after = null) => {
+      const owners = await rpc(active, 'tracked_owners', after ? { after_owner: after } : {});
       if (!current()) return;
-      const options = el('datalist'); options.id = 'tracked-agent-ids';
       for (const id of owners) { const o = el('option'); o.value = id; options.append(o); }
-      target.setAttribute('list', options.id);
-      select.append(options);
-    } catch (error) { if (current()) status.textContent = error.message; }
+      nextOwner = owners.at(-1) || nextOwner;
+      if (owners.length < TRACKED_PAGE_SIZE) moreOwners.remove();
+      else status.textContent = 'More agent libraries may be available; load the next page or enter an exact ID.';
+    };
+    const moreOwners = button('Load more agent IDs', async () => {
+      if (!current() || moreOwners.disabled || !nextOwner) return;
+      moreOwners.disabled = true;
+      try { await appendOwners(nextOwner); }
+      catch (error) { if (current()) status.textContent = error.message; }
+      finally { moreOwners.disabled = false; }
+    });
+    target.setAttribute('list', options.id);
+    select.append(options, moreOwners);
+    try { await appendOwners(); }
+    catch (error) { if (current()) status.textContent = error.message; }
     if (!owner || !current()) return;
   }
   const scope = owner ? { owner } : {};
@@ -523,27 +541,37 @@ async function trackedLibrary(view, status, active, current) {
   const expected = field(editor, 'Current revision (0 for a new skill)', 'number', true);
   expected.min = '0'; expected.value = '0';
   const save = el('button', 'Save private revision');
-  const list = el('div', null, 'grid');
+  let list = el('div', null, 'grid');
+  const setEditorBusy = busy => {
+    archive.disabled = expected.disabled = save.disabled = busy;
+    list.querySelectorAll('button').forEach(control => { control.disabled = busy; });
+  };
   view.append(el('p', 'Save a new version without publishing it. Submit an exact revision for global review.'), editor, list);
   editor.append(save);
   const load = async () => {
     const version = ++generation;
     const owns = () => current() && version === generation;
-    list.replaceChildren();
-    await trackedPages({ active, current: owns, target: list, status, method: 'tracked_list', params: scope,
+    const staging = el('div', null, 'grid');
+    const ok = await trackedPages({ active, current: owns, target: staging, status, method: 'tracked_list', params: scope,
       cursor: item => ({ after_name: item.name }), label: 'Load more skills', empty: 'No tracked skills yet.',
       render: item => {
         const card = el('article', null, 'panel card'), history = el('div');
+        const headLabel = el('p', `Revision ${item.revision}`);
         let historyVersion = 0;
-        card.append(el('h3', item.name), el('p', item.description), el('p', `Revision ${item.revision}`),
-          button('Use current revision for update', () => { expected.value = item.revision; archive.focus(); }),
-          button('Show revisions', async () => {
+        const showHistory = button('Show revisions', async () => {
+            if (!owns() || save.disabled) return;
             const version = ++historyVersion;
             const visible = () => owns() && version === historyVersion;
             history.replaceChildren();
             await trackedPages({ active, current: visible, target: history, status, method: 'tracked_history',
               params: { ...scope, name: item.name }, cursor: row => ({ before_revision: row.revision }),
-              label: 'Load older revisions', empty: 'No revisions found.', render: r => {
+              label: 'Load older revisions', empty: 'No revisions found.',
+              onPage: (rows, first) => {
+                if (first && rows.length && owns()) {
+                  item.revision = rows[0].revision;
+                  headLabel.textContent = `Revision ${item.revision}`;
+                }
+              }, render: r => {
                 const spec = { ...scope, name: r.name, revision: r.revision }, row = el('section', null, 'panel release');
                 row.append(el('h4', `Revision ${r.revision}`), el('p', `Saved by ${r.saved_by} · ${r.saved_at}`),
                   button('Download revision', () => downloadBundle(active, visible, 'tracked_package', spec,
@@ -561,51 +589,93 @@ async function trackedLibrary(view, status, active, current) {
                   action(row, `Restore revision ${r.revision} as new saved revision`, [], async () => {
                     if (!visible() || active.writing) return;
                     active.writing = true;
+                    showHistory.disabled = true;
                     try {
                       const bundle = await rpc(active, 'tracked_package', spec);
                       if (!visible()) return;
+                      showHistory.disabled = false;
                       const result = await rpc(active, 'tracked_save', {
                         ...scope, package_b64: bundle.package_b64, expected_revision: item.revision,
                       });
                       if (!owns()) return;
-                      const readback = load();
+                      const refresh = load();
                       const readbackGeneration = generation;
-                      await readback;
+                      const readback = await refresh;
                       if (current() && generation === readbackGeneration) {
-                        status.textContent = result.revision === item.revision
+                        const restored = result.revision === item.revision
                           ? `Revision ${r.revision} already matches current library content; no new revision was created.`
                           : `Restored revision ${r.revision} as revision ${result.revision}.`;
+                        if (readback) status.textContent = restored;
+                        else {
+                          status.textContent = `${restored} Library refresh failed; the displayed list may be stale.`;
+                          offerRefreshRetry(`Library refreshed after restoring revision ${r.revision}.`);
+                        }
                       }
                     } catch (error) { if (visible()) status.textContent = error.message; }
-                    finally { active.writing = false; }
+                    finally { active.writing = false; showHistory.disabled = false; }
                   });
                 }
                 return row;
               },
             });
-          }), history);
+          });
+        card.append(el('h3', item.name), el('p', item.description), headLabel,
+          button('Use current revision for update', () => {
+            if (!owns() || active.writing) return;
+            expected.value = item.revision; archive.focus();
+          }),
+          showHistory, history);
         return card;
       },
     });
+    if (ok && owns()) {
+      list.replaceWith(staging);
+      list = staging;
+      if (save.disabled) setEditorBusy(true);
+    }
+    return ok;
   };
+  function offerRefreshRetry(success) {
+    const retry = button('Retry library refresh', async () => {
+      retry.disabled = true;
+      const refresh = load();
+      const readbackGeneration = generation;
+      const ok = await refresh;
+      if (!current() || generation !== readbackGeneration) return;
+      if (ok) status.textContent = success;
+      else {
+        status.textContent = 'Library refresh still failed; the displayed list may be stale.';
+        offerRefreshRetry(success);
+      }
+    });
+    status.append(' ', retry);
+  }
   editor.addEventListener('submit', async e => {
     e.preventDefault();
     const file = archive.files[0], base = expected.valueAsNumber;
     if (!file || active.writing || !Number.isSafeInteger(base) || base < 0) return;
-    save.disabled = active.writing = true;
+    setEditorBusy(true);
+    active.writing = true;
     try {
       const package_b64 = await encodePackage(file);
       if (!current()) return;
       const result = await rpc(active, 'tracked_save', { ...scope, package_b64, expected_revision: base });
       if (current()) {
         editor.reset();
-        await load();
-        if (current()) status.textContent = `Saved ${result.name}, revision ${result.revision}.`;
+        const refresh = load();
+        const readbackGeneration = generation;
+        const ok = await refresh;
+        if (!current() || generation !== readbackGeneration) return;
+        if (ok) status.textContent = `Saved ${result.name}, revision ${result.revision}.`;
+        else {
+          status.textContent = `Saved ${result.name}, revision ${result.revision}; library refresh failed. The displayed list may be stale.`;
+          offerRefreshRetry(`Library refreshed after saving ${result.name}, revision ${result.revision}.`);
+        }
       }
     } catch (error) { if (current()) status.textContent = error.message; }
-    finally { save.disabled = active.writing = false; }
+    finally { active.writing = false; setEditorBusy(false); }
   });
-  await load();
+  if (!await load() && current()) offerRefreshRetry('Library refreshed.');
 }
 
 async function trackedReview(view, status, active, current) {
@@ -652,7 +722,17 @@ async function openTrackedReview(item) {
       if (current()) {
         dialog.close();
         await navigate(section);
-        if (session === active) $('status').textContent = 'Review decision recorded.';
+        if (session === active) {
+          const queueStatus = $('status');
+          if (queueStatus.dataset.tone === 'error') {
+            const failure = queueStatus.textContent;
+            queueStatus.textContent = `Review decision recorded. Queue refresh failed: ${failure}`;
+            queueStatus.append(button('Retry queue refresh', async () => {
+              await navigate(section);
+              if (session === active && queueStatus.dataset.tone !== 'error') queueStatus.textContent = 'Review decision recorded. Queue refreshed.';
+            }, 'secondary'));
+          } else queueStatus.textContent = 'Review decision recorded.';
+        }
       }
     } catch (error) {
       if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
@@ -675,16 +755,30 @@ async function openTrackedReview(item) {
       el('h3', 'Validation'), pre(context.package.validation));
     if (context.comparison) {
       view.append(el('h3', 'Current reviewed comparison'),
-        el('p', `Compared with ${item.name} ${context.comparison.base.version} (${context.comparison.base.digest}).`),
-        pre(context.comparison.diff.diff || 'No content changes.'));
+        el('p', `Compared with ${item.name} ${context.comparison.base.version} (${context.comparison.base.digest}).`));
+      const diff = context.comparison.diff;
+      if (diff.diff) view.append(pre(diff.diff));
+      if (diff.changed && (diff.added?.length || diff.removed?.length)) {
+        const operations = [
+          ...(diff.added || []).map(path => `Added file: ${path}`),
+          ...(diff.removed || []).map(path => `Removed file: ${path}`),
+        ];
+        view.append(pre(operations.join('\n')));
+      } else if (!diff.diff && diff.changed) view.append(pre('Files changed; rendered text diff is unavailable.'));
+      else if (!diff.changed) view.append(pre('No content changes.'));
     } else {
       view.append(el('h3', 'Current reviewed comparison'),
         el('p', 'No reviewed global release exists for this skill. Download the immutable submitted package for a first-release review.'));
     }
     view.append(button('Download submitted package', () => downloadBundle(active, current, 'tracked_review_package', ref,
       `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
-    action(view, 'Approve and publish globally', [['Review note', 'textarea']], ([note]) => change('approve', note), 'primary');
-    action(view, 'Reject submitted version', [['Review note', 'textarea']], ([note]) => change('reject', note), 'danger');
+    if (context.submission.status === 'pending') {
+      action(view, 'Approve and publish globally', [['Review note', 'textarea']], ([note]) => change('approve', note), 'primary');
+      action(view, 'Reject submitted version', [['Review note', 'textarea']], ([note]) => change('reject', note), 'danger');
+    } else {
+      view.append(el('h3', `Decision: ${context.submission.status === 'reviewed' ? 'Approved' : 'Rejected'}`),
+        metadata([['Reviewer', context.submission.reviewer || 'Unknown'], ['Decision note', context.submission.note || 'No note provided.']]));
+    }
     status.textContent = '';
   } catch (error) {
     if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
@@ -708,7 +802,7 @@ function action(parent, label, fields, execute, tone = 'primary') {
   });
 }
 
-async function openDetail(catalog, item) {
+async function openDetail(catalog, item, targetVersion = null) {
   const active = session, version = ++detail;
   const dialog = $('detail'), view = $('detail-content'), status = $('detail-status');
   const current = () => session === active && version === detail && dialog.open;
@@ -717,9 +811,9 @@ async function openDetail(catalog, item) {
   $('status').textContent = '';
   view.replaceChildren(); status.textContent = 'Loading…';
   if (!dialog.open) dialog.showModal();
-  const inspect = async (method, params, output) => {
-    try { const data = await rpc(active, method, params); if (current()) output.replaceChildren(pre(data?.diff ?? data)); }
-    catch (error) { if (current()) output.replaceChildren(el('p', error.message)); }
+  const inspect = async (method, params, output, latest = () => true) => {
+    try { const data = await rpc(active, method, params); if (current() && latest()) output.replaceChildren(pre(data?.diff ?? data)); }
+    catch (error) { if (current() && latest()) output.replaceChildren(el('p', error.message)); }
   };
   const change = async (method, params, success = () => 'Registry updated.') => {
     if (!current() || active.writing) return;
@@ -770,19 +864,29 @@ async function openDetail(catalog, item) {
       for (const release of skill.versions) {
         const { version, status } = release;
         const row = el('section', null, 'panel release'), output = el('div');
-        row.append(el('h4', `${version} · ${status}`), button('Release details', () => inspect('release', { name, version }, output)));
+        const target = version === targetVersion;
+        if (targetVersion) row.dataset.reviewTarget = String(target);
+        if (target) { row.classList.add('release-target'); row.tabIndex = -1; }
+        let inspection = 0;
+        const inspectRow = (method, params) => {
+          const selected = ++inspection;
+          inspect(method, params, output, () => selected === inspection);
+        };
+        row.append(el('h4', `${version} · ${status}`), button('Release details', () =>
+          inspectRow('release', { name, version })));
         row.append(button('Download release', () => downloadBundle(active, current, 'package', { name, version },
           `${name}-${version}.tar.gz`, $('detail-status'))));
         if (skill.latest_reviewed && version !== skill.latest_reviewed) row.append(button('Compare to latest reviewed', () =>
-          inspect('diff', { name, from_version: skill.latest_reviewed, to_version: version }, output)));
+          inspectRow('diff', { name, from_version: skill.latest_reviewed, to_version: version })));
         row.append(output);
         if (status === 'pending') for (const decision of ['approve', 'reject']) {
           action(row, decision === 'approve' ? 'Approve release' : 'Reject release', [['Review note', 'textarea']],
             ([note]) => change('review', { name, version, decision, note }), decision === 'approve' ? 'primary' : 'danger');
         }
-        if (status === 'reviewed') action(row, 'Withdraw release', [['Reason', 'textarea', true]],
+        if (status === 'reviewed' && active.tracked.review) action(row, 'Withdraw release', [['Reason', 'textarea', true]],
           ([reason]) => change('withdraw', { name, version, reason }), 'danger');
         view.append(row);
+        if (target) { row.scrollIntoView({ block: 'nearest' }); row.focus({ preventScroll: true }); }
       }
     }
     status.textContent = '';
