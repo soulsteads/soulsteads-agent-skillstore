@@ -124,7 +124,7 @@ def _resource_page(store, params):
         if not isinstance(cursor, str):
             raise UsageError('invalid resource cursor')
         name, _, version = cursor.partition('@')
-        if not _name_is_valid(name) or not pkg.SEMVER_RE.fullmatch(version):
+        if not _name_is_valid(name) or not _recorded_version_is_valid(version):
             raise UsageError('invalid resource cursor')
         after = (name, version)
     releases = sorted(
@@ -152,16 +152,20 @@ def _resource_page(store, params):
     return result
 
 
+def _recorded_version_is_valid(version):
+    # Reads use historical spelling; only publication requires ASCII versions.
+    try:
+        pkg.parse_version(version, recorded=True)
+    except (UsageError, ValueError):
+        return False
+    return True
+
+
 def _parse_uri(uri):
     if isinstance(uri, str) and uri.startswith(PREFIX):
         parts = uri[len(PREFIX):].split('/', 2)
-        if len(parts) == 3 and _name_is_valid(parts[1]) and pkg.SEMVER_RE.fullmatch(parts[0]):
-            try:
-                pkg.parse_version(parts[0])
-            except (UsageError, ValueError):
-                pass
-            else:
-                return parts[:2]
+        if len(parts) == 3 and _name_is_valid(parts[1]) and _recorded_version_is_valid(parts[0]):
+            return parts[:2]
     raise NotFound('reviewed MCP skill resource not found')
 
 

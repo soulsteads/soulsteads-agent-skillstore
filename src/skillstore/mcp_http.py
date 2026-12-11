@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 from . import __version__, mcp_skills
 from .errors import NotFound, NotReviewed, PermissionDenied, SkillstoreError, UsageError
 from .mcp import TOOLS, initialize_result, tool_result, validate_arguments
-from .package import MAX_NAME, NAME_RE, parse_version
+from .package import MAX_NAME, NAME_RE
 from .server import Handler
 
 
@@ -36,8 +36,6 @@ def call_catalog(store, name, args):
     version = args.get('version')
     if len(skill) > MAX_NAME or not NAME_RE.fullmatch(skill):
         raise UsageError('invalid skill name')
-    if version is not None:
-        parse_version(version)
     try:
         release = store.release(skill, version)
     except (NotFound, NotReviewed):
