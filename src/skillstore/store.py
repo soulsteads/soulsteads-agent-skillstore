@@ -17,6 +17,7 @@ proposal to ``reviewed``; nothing in this module does that implicitly.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -477,20 +478,7 @@ class LocalStore:
             try:
                 package_fd = self._mkdir_open_at(stage_fd, "package")
                 try:
-                    for rel, (content, executable) in sorted(files.items()):
-                        pkg._check_relpath(rel)
-                        parts = rel.split("/")
-                        parent_fd = os.dup(package_fd)
-                        try:
-                            for component in parts[:-1]:
-                                next_fd = self._mkdir_open_at(parent_fd, component)
-                                os.close(parent_fd)
-                                parent_fd = next_fd
-                            self._create_regular_at(parent_fd, parts[-1], content, 0o755 if executable else 0o644)
-                            os.fsync(parent_fd)
-                        finally:
-                            os.close(parent_fd)
-                    os.fsync(package_fd)
+                    pkg.write_tree_at(files, package_fd)
                 finally:
                     os.close(package_fd)
                 self._create_regular_at(stage_fd, "release.json", metadata, 0o600)
@@ -788,8 +776,10 @@ class LocalStore:
                     rename_noreplace(root_fd, stage + "/", parent_fd, version)
                 except FileExistsError as exc:
                     raise Conflict(f"{journal['name']}@{version} already exists; versions are immutable, choose a new version") from exc
-                except (AtomicPublishUnavailable, NotADirectoryError) as exc:
-                    raise IntegrityError("cannot atomically publish the staged submission directory") from exc
+                except OSError as exc:
+                    if isinstance(exc, (AtomicPublishUnavailable, NotADirectoryError)) or exc.errno == errno.ELOOP:
+                        raise IntegrityError("cannot atomically publish the staged submission directory") from exc
+                    raise
                 self._require_submission_identity(self._lstat_at(parent_fd, version), identity)
             finally:
                 os.close(stage_fd)

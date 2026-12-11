@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import os
+import sys
 
 
 class AtomicPublishUnavailable(OSError):
@@ -19,17 +20,24 @@ def rename_noreplace(src_dir_fd: int, src: str, dst_dir_fd: int, dst: str) -> No
     not an acceptable substitute.
     """
 
-    if os.name != "posix" or not hasattr(os, "uname") or os.uname().sysname != "Linux":
+    if sys.platform == "linux":
+        symbol = "renameat2"
+        flags = 1  # RENAME_NOREPLACE
+    elif sys.platform == "darwin":
+        symbol = "renameatx_np"
+        # Darwin follows symlinks before a trailing slash unless explicitly forbidden.
+        flags = 0x00000004 | 0x00000010  # RENAME_EXCL | RENAME_NOFOLLOW_ANY
+    else:
         raise AtomicPublishUnavailable("atomic no-replace publication is unavailable on this platform")
     libc = ctypes.CDLL(None, use_errno=True)
     try:
-        renameat2 = libc.renameat2
+        rename = getattr(libc, symbol)
     except AttributeError as exc:
-        raise AtomicPublishUnavailable("renameat2(RENAME_NOREPLACE) is unavailable on this platform") from exc
-    renameat2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    renameat2.restype = ctypes.c_int
-    if renameat2(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), 1) != 0:
+        raise AtomicPublishUnavailable(f"{symbol} is unavailable on this platform") from exc
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), flags) != 0:
         code = ctypes.get_errno()
         if code in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP):
-            raise AtomicPublishUnavailable("renameat2(RENAME_NOREPLACE) is unavailable on this filesystem")
+            raise AtomicPublishUnavailable(f"{symbol} cannot publish exclusively on this filesystem")
         raise OSError(code, os.strerror(code), dst)
