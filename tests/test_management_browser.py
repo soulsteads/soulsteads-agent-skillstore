@@ -450,3 +450,44 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
         finally:
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize('width', [320, 1440])
+def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    reviewer = add_token(store.root, 'reviewer')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page(viewport={'width': width, 'height': 844})
+                page.goto(f'http://127.0.0.1:{server.server_port}/')
+                token = page.get_by_label('Skillstore access token')
+                status = page.locator('#status')
+
+                token.fill('mistyped-token')
+                token.press('Tab')
+                browser_api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_focused()
+                page.keyboard.press('Enter')
+                browser_api.expect(status).to_contain_text('Access denied')
+                browser_api.expect(token).to_be_focused()
+
+                token.fill(reviewer)
+                token.press('Tab')
+                page.keyboard.press('Enter')
+                browser_api.expect(status).to_contain_text('0 skills found.')
+                browser_api.expect(page.get_by_role('button', name='Global catalog', exact=True)).to_be_focused()
+
+                filters = page.get_by_role('button', name='Apply filters')
+                page.get_by_label('Include unreviewed').press('Tab')
+                browser_api.expect(filters).to_be_focused()
+                page.keyboard.press('Enter')
+                browser_api.expect(filters).to_be_enabled()
+                browser_api.expect(filters).to_be_focused()
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
