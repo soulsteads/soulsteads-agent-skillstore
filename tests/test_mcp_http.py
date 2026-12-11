@@ -1,3 +1,4 @@
+from base64 import b64encode
 from hashlib import sha256
 import json
 import os
@@ -10,6 +11,7 @@ from threading import Thread
 import pytest
 
 from skillstore import package as pkg
+from skillstore.errors import UsageError
 from skillstore.server import add_token, revoke_tokens
 from skillstore.store import LocalStore, make_actor
 
@@ -239,6 +241,61 @@ def test_skill_manifest_and_resource_remain_version_bound(http, registry):
     path = registry.root / 'skills/example/versions/1.0.0/package/references/guide.md'
     path.write_bytes(b'Not the reviewed bytes.\n')
     assert call('resources/read', uri=guide)['error']['code'] == -32603
+
+
+@pytest.mark.parametrize('http', [True], indirect=True)
+@pytest.mark.parametrize('operation', ['skills/get', 'resources/read', 'inspect', 'cursor'])
+def test_recorded_legacy_version_remains_readable_over_mcp(http, registry, monkeypatch, operation):
+    port, token = http
+    version = '1.0.1\u0662'
+    author, reviewer = make_actor('author'), make_actor('reviewer')
+    bundle = registry.package('example', '1.0.0')
+    with pytest.raises(UsageError, match='invalid version'):
+        registry.submit(bundle, version, author)
+    # Recreate a release admitted under the pre-ASCII publication policy.
+    parse_version = pkg.parse_version
+    with monkeypatch.context() as legacy:
+        legacy.setattr(pkg, 'parse_version', lambda value, **_: parse_version(value, recorded=True))
+        registry.submit(bundle, version, author)
+    reviewed = registry.review('example', version, 'approve', reviewer)
+
+    def call(method, **params):
+        headers = modern_headers(method, params)
+        if method == 'resources/read':
+            headers['Mcp-Name'] = '=?base64?' + b64encode(params['uri'].encode()).decode() + '?='
+        status, _, response = request(port, token, modern_rpc(method, params), headers=headers)
+        assert status == 200
+        assert 'result' in response and not response['result'].get('isError'), response
+        return response['result']
+
+    skill, = call('skills/list')['skills']
+    uri = skill['uri']
+    assert uri == f'skill://versions/{version}/example/SKILL.md'
+    if operation == 'skills/get':
+        assert call('skills/get', uri=uri)['skill'] == skill
+    elif operation == 'resources/read':
+        content, = call('resources/read', uri=uri)['contents']
+        assert content['uri'] == uri
+        assert content['text'].encode() == pkg.unpack(bundle)['SKILL.md'][0]
+    elif operation == 'inspect':
+        registry.submit(bundle, '2.0.0', author)
+        registry.review('example', '2.0.0', 'approve', reviewer)
+        latest = call('tools/call', name='skillstore_inspect', arguments={'name': 'example'})
+        assert json.loads(latest['content'][0]['text'])['version'] == '2.0.0'
+        result = call('tools/call', name='skillstore_inspect', arguments={'name': 'example', 'version': version})
+        assert json.loads(result['content'][0]['text']) == reviewed
+    else:
+        for other in ('0.1.0', '0.2.0', '2.0.0'):
+            registry.submit(bundle, other, author)
+            registry.review('example', other, 'approve', reviewer)
+        first = call('resources/list')
+        assert first['nextCursor'] == f'example@{version}'
+        assert uri in {item['uri'] for item in first['resources']}
+        second = call('resources/list', cursor=first['nextCursor'])
+        assert 'nextCursor' not in second
+        assert [item['uri'] for item in second['resources'] if item['name'] == 'example'] == [
+            'skill://versions/2.0.0/example/SKILL.md',
+        ]
 
 
 def test_skills_unsupported_when_opt_in_is_absent(http):
