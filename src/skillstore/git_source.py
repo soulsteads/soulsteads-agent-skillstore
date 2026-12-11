@@ -62,9 +62,10 @@ def _git(repo, limit, *args, env=None, fetch=False):
                 output.extend(chunk)
                 if len(output) > limit:
                     raise ValidationFailed('Git source exceeds package limits')
-            if process.wait(timeout=max(0.1, deadline - time.monotonic())):
-                raise ValidationFailed(failure)
+            status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
             completed = True
+            if status:
+                raise ValidationFailed(failure)
             return bytes(output)
         except subprocess.TimeoutExpired as exc:
             raise ValidationFailed(timeout) from exc

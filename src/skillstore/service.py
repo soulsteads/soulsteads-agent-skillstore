@@ -1,7 +1,7 @@
-"""Safe, opt-in systemd unit rendering for a local Skillstore listener.
+"""Opt-in service definitions for a local Skillstore listener.
 
 The installer writes a unit only.  It never initializes, opens, or starts the
-registry, and deliberately leaves systemctl manager actions to the operator.
+registry, and leaves service manager actions to the operator.
 """
 
 from __future__ import annotations
@@ -9,11 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import plistlib
 import pwd
 import re
 import shutil
 import stat
 import secrets
+from sys import platform
 
 from .errors import UsageError
 
@@ -21,6 +23,8 @@ from .errors import UsageError
 UNIT_NAME = "soulsteads-agent-skillstore.service"
 SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
 USER_UNIT_RELATIVE = Path("systemd/user")
+LAUNCHD_LABEL = "org.soulsteads.skillstore"
+LAUNCHD_SYSTEM_DIR = Path("/Library/LaunchDaemons")
 _SERVICE_ACCOUNT = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,31}\Z")
 
 
@@ -106,10 +110,14 @@ def _user_unit_dir(config_home: str | None) -> Path:
     return path / USER_UNIT_RELATIVE
 
 
-def _unit(path: Path, store: Path, launcher: Path, scope: str, run_as: str | None) -> str:
-    command = " ".join(_quoted(str(value)) for value in (
+def _listener_args(store: Path, launcher: Path) -> list[str]:
+    return [str(value) for value in (
         launcher, "--store", store, "serve", "--host", "127.0.0.1", "--port", "8765", "--private-read",
-    ))
+    )]
+
+
+def _unit(store: Path, launcher: Path, scope: str, run_as: str | None) -> str:
+    command = " ".join(_quoted(value) for value in _listener_args(store, launcher))
     lines = [
         "[Unit]",
         "Description=Soulsteads Agent Skillstore private registry listener",
@@ -134,22 +142,43 @@ def _unit(path: Path, store: Path, launcher: Path, scope: str, run_as: str | Non
     return "\n".join(lines)
 
 
+def _launch_agent(store: Path, launcher: Path, run_as: str | None) -> str:
+    arguments = _listener_args(store, launcher)
+    if any(ord(ch) < 32 or ord(ch) == 127 for value in arguments for ch in value):
+        raise UsageError("service arguments must be non-empty printable paths")
+    job = {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": arguments,
+        "Umask": 0o077,
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+    }
+    if run_as is not None:
+        job["UserName"] = run_as
+    try:
+        return plistlib.dumps(job).decode("utf-8")
+    except (ValueError, UnicodeError) as exc:
+        raise UsageError("service arguments must be representable in a launchd plist") from exc
+
+
 def plan_install(store: str | None, scope: str, run_as: str | None, executable: str,
                  config_home: str | None = None) -> ServicePlan:
-    """Validate inert inputs and render the unit without touching systemd or a store."""
+    """Validate inert inputs and render the local service definition."""
     registry = _store_path(store)
     launcher = _launcher(executable)
     if scope == "user":
         if run_as is not None:
             raise UsageError("--run-as is only valid with --system")
-        directory = _user_unit_dir(config_home)
+        directory = Path.home() / "Library/LaunchAgents" if platform == "darwin" else _user_unit_dir(config_home)
     elif scope == "system":
         run_as = _service_account(run_as)
-        directory = SYSTEM_UNIT_DIR
+        directory = LAUNCHD_SYSTEM_DIR if platform == "darwin" else SYSTEM_UNIT_DIR
     else:
         raise UsageError("service scope must be user or system")
-    path = directory / UNIT_NAME
-    return ServicePlan(path=path, unit=_unit(path, registry, launcher, scope, run_as))
+    if platform == "darwin":
+        return ServicePlan(path=directory / f"{LAUNCHD_LABEL}.plist",
+                           unit=_launch_agent(registry, launcher, run_as))
+    return ServicePlan(path=directory / UNIT_NAME, unit=_unit(registry, launcher, scope, run_as))
 
 
 def _open_destination_directory(path: Path) -> int:
@@ -213,7 +242,7 @@ def _write_new(path: Path, content: str) -> None:
 
 
 def _require_write_privileges(scope: str) -> None:
-    """Keep real system and user writes in the privilege domain systemd expects."""
+    """Keep real system and user writes in the appropriate privilege domain."""
     euid = os.geteuid()
     if scope == "system" and euid != 0:
         raise UsageError("system service installation must be run as root")

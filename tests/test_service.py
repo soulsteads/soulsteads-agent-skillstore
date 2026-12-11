@@ -1,9 +1,17 @@
 from pathlib import Path
+import plistlib
 from types import SimpleNamespace
 
 import pytest
 
 from skillstore.errors import UsageError
+
+
+@pytest.fixture(autouse=True)
+def systemd_fixtures(monkeypatch):
+    from skillstore import service
+
+    monkeypatch.setattr(service, "platform", "linux")
 
 
 def launcher(tmp_path):
@@ -42,6 +50,31 @@ def test_user_service_preview_uses_xdg_and_private_loopback_listener(tmp_path):
     assert '"--host" "127.0.0.1" "--port" "8765" "--private-read"' in plan.unit
     assert "User=" not in plan.unit
     assert "SKILLSTORE_TOKEN" not in plan.unit
+
+
+def test_launch_agent_installs_private_loopback_listener_once(tmp_path, monkeypatch):
+    from skillstore import service
+
+    monkeypatch.setattr(service, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(service.os, "geteuid", lambda: 1000)
+    store = tmp_path / "registry & notes"
+    store.mkdir()
+    options = (str(store), "user", None, str(launcher(tmp_path)))
+    plan = service.install(*options, dry_run=True)
+    assert not plan.path.parent.exists()
+    assert plan.path == tmp_path / "Library/LaunchAgents/org.soulsteads.skillstore.plist"
+    rendered = plistlib.loads(plan.unit.encode())
+    assert rendered["ProgramArguments"] == [
+        str(launcher(tmp_path)), "--store", str(store), "serve",
+        "--host", "127.0.0.1", "--port", "8765", "--private-read",
+    ]
+    assert "EnvironmentVariables" not in rendered
+    assert service.install(*options) == plan
+    assert plan.path.read_text() == plan.unit
+    with pytest.raises(UsageError, match="overwrite"):
+        service.install(*options)
+    assert list(store.iterdir()) == []
 
 
 def test_user_install_writes_once_and_refuses_a_symlink_conflict(tmp_path):
