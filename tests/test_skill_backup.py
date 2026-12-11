@@ -273,13 +273,21 @@ def test_backup_with_long_tar_paths_remains_restorable(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, '_MAX_TOTAL_BYTES', 1)
     monkeypatch.setattr(backup, '_MAX_ENTRIES', 64)
     profile = tmp_path / 'profile'
-    current = profile / 'skills'
-    current.mkdir(parents=True)
-    for _ in range(10):
-        current = current / ('d' * 240)
-        current.mkdir()
-    marker = current / 'marker.txt'
-    marker.write_bytes(b'x')
+    skills = profile / 'skills'
+    skills.mkdir(parents=True)
+    parts = ('d' * 240,) * 10
+    descriptor = os.open(skills, os.O_DIRECTORY)
+    try:
+        for part in parts:
+            os.mkdir(part, dir_fd=descriptor)
+            child = os.open(part, os.O_DIRECTORY, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        marker = os.open('marker.txt', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=descriptor)
+        with os.fdopen(marker, 'wb') as stream:
+            stream.write(b'x')
+    finally:
+        os.close(descriptor)
     output = tmp_path / 'private'
     output.mkdir(mode=0o700)
     archive = output / 'skills.tar.gz'
@@ -288,6 +296,16 @@ def test_backup_with_long_tar_paths_remains_restorable(tmp_path, monkeypatch):
     recovery = tmp_path / 'recovery'
     restore.restore_hermes(saved['archive'], saved['sha256'], str(recovery))
 
-    restored = list(recovery.rglob('marker.txt'))
-    assert len(restored) == 1 and restored[0].read_bytes() == b'x'
+    descriptor = os.open(recovery / 'skills', os.O_DIRECTORY)
+    try:
+        for part in parts:
+            assert os.listdir(descriptor) == [part]
+            child = os.open(part, os.O_DIRECTORY, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        assert os.listdir(descriptor) == ['marker.txt']
+        with os.fdopen(os.open('marker.txt', os.O_RDONLY, dir_fd=descriptor), 'rb') as stream:
+            assert stream.read() == b'x'
+    finally:
+        os.close(descriptor)
     assert restore._max_expanded_tar_bytes() > backup._MAX_TOTAL_BYTES

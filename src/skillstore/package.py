@@ -28,6 +28,7 @@ MAX_FILES = 500
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
 RESERVED_TOP_LEVEL = {".git", ".hg", ".svn", ".skillstore"}
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 KNOWN_FRONTMATTER = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 SECRET_PATTERNS = [
     ("private key block", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
@@ -75,19 +76,24 @@ def read_tree(root: str | os.PathLike) -> dict[str, tuple[bytes, bool]]:
         raise ValidationFailed(f"{root} is not a directory", report=_report([f"{root} is not a directory"], []))
     files: dict[str, tuple[bytes, bool]] = {}
     problems: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    total = 0
+
+    def fail_walk(error):
+        raise error
+
+    # Work through directory descriptors so nested paths can exceed PATH_MAX.
+    for dirpath, dirnames, filenames, directory_fd in os.fwalk(root, onerror=fail_walk):
         dirnames.sort()
         rel_dir = Path(dirpath).relative_to(root)
         for d in list(dirnames):
-            if (Path(dirpath) / d).is_symlink():
+            if stat.S_ISLNK(os.stat(d, dir_fd=directory_fd, follow_symlinks=False).st_mode):
                 problems.append(f"symlinked directory not allowed: {(rel_dir / d).as_posix()}")
                 dirnames.remove(d)
             elif d == "__pycache__":
                 dirnames.remove(d)
         for fn in sorted(filenames):
-            p = Path(dirpath) / fn
             rel = (rel_dir / fn).as_posix()
-            st = p.lstat()
+            st = os.stat(fn, dir_fd=directory_fd, follow_symlinks=False)
             if stat.S_ISLNK(st.st_mode):
                 problems.append(f"symlink not allowed: {rel}")
                 continue
@@ -99,8 +105,18 @@ def read_tree(root: str | os.PathLike) -> dict[str, tuple[bytes, bool]]:
             if st.st_size > MAX_FILE_BYTES:
                 problems.append(f"file too large (> {MAX_FILE_BYTES} bytes): {rel}")
                 continue
-            files[rel] = (p.read_bytes(), bool(st.st_mode & 0o111))
-            if len(files) > MAX_FILES or sum(len(content) for content, _ in files.values()) > MAX_TOTAL_BYTES:
+            fd = os.open(fn, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(st, opened):
+                    raise ValidationFailed(f"file changed while opening: {rel}")
+                content = stream.read(MAX_FILE_BYTES + 1)
+            if len(content) > MAX_FILE_BYTES:
+                problems.append(f"file too large (> {MAX_FILE_BYTES} bytes): {rel}")
+                continue
+            files[rel] = (content, bool(opened.st_mode & 0o111))
+            total += len(content)
+            if len(files) > MAX_FILES or total > MAX_TOTAL_BYTES:
                 raise ValidationFailed("package exceeds file count or total size limits")
     if problems:
         raise ValidationFailed("package contains unsupported entries", report=_report(problems, []))
@@ -111,21 +127,43 @@ def write_tree(files: dict[str, tuple[bytes, bool]], dest: str | os.PathLike) ->
     """Write a tree into ``dest`` (which must not exist or be empty)."""
     dest = Path(dest)
     mkdir_durable(dest)
+    root_fd = os.open(dest, DIR_FLAGS)
+    try:
+        write_tree_at(files, root_fd)
+    finally:
+        os.close(root_fd)
+    sync_directory(dest.parent)
+
+
+def write_tree_at(files: dict[str, tuple[bytes, bool]], root_fd: int) -> None:
+    """Write and persist a staged package through a retained directory descriptor."""
     for rel, (content, executable) in sorted(files.items()):
         _check_relpath(rel)
-        target = dest / rel
-        mkdir_durable(target.parent)
-        with target.open("wb") as file:
-            file.write(content)
-            file.flush()
-            os.fchmod(file.fileno(), 0o755 if executable else 0o644)
-            os.fsync(file.fileno())
-    # Persist payload and its directory entries before a journal can announce
-    # this tree as a recoverable stage.
-    for directory in sorted((p for p in dest.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
-        sync_directory(directory)
-    sync_directory(dest)
-    sync_directory(dest.parent)
+        parts = rel.split("/")
+        parent_fd = os.dup(root_fd)
+        try:
+            for part in parts[:-1]:
+                try:
+                    os.mkdir(part, dir_fd=parent_fd)
+                except FileExistsError:
+                    pass
+                else:
+                    os.fsync(parent_fd)
+                child_fd = os.open(part, DIR_FLAGS, dir_fd=parent_fd)
+                os.close(parent_fd)
+                parent_fd = child_fd
+            mode = 0o755 if executable else 0o644
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(parts[-1], flags, mode, dir_fd=parent_fd)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+                os.fsync(stream.fileno())
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
+    os.fsync(root_fd)
 
 
 def sync_directory(path: Path) -> None:
