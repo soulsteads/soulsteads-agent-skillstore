@@ -84,6 +84,52 @@ def test_browser_operator_visual_contract(tmp_path):
             worker.join()
 
 
+def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    for name, approved in [('sample-skill', True), ('pending-skill', False)]:
+        body = f'---\nname: {name}\ndescription: Browser test fixture.\n---\n# Example\n'.encode()
+        store.submit(pkg.pack({'SKILL.md': (body, False)}), '1.0.0', make_actor('author'), {
+            'uri': 'https://example.org/skills.git', 'revision': 'test-revision',
+        })
+        if approved:
+            store.review(name, '1.0.0', 'approve', make_actor('reviewer'))
+    token = add_token(store.root, 'reader')
+    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            with browser_api.sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+                page = browser.new_page(viewport={'width': 390, 'height': 844})
+                page.set_default_timeout(5000)
+                page.goto(f'http://127.0.0.1:{server.server_port}/')
+                page.get_by_label('Skillstore access token').fill(token)
+                page.get_by_role('button', name='Connect', exact=True).click()
+                browser_api.expect(page.get_by_role('heading', name='sample-skill')).to_be_visible()
+
+                query = page.get_by_label('Name or description')
+                include = page.get_by_label('Include unreviewed')
+                query.fill('unmatched term')
+                include.check()
+                page.get_by_role('button', name='Apply filters').click()
+                browser_api.expect(page.get_by_role('status').first).to_have_text('0 skills found.')
+                browser_api.expect(page.get_by_role('heading', name='No matching skills')).to_be_visible()
+
+                clear = page.get_by_role('button', name='Clear filters', exact=True)
+                clear.focus()
+                page.keyboard.press('Enter')
+                browser_api.expect(page.get_by_role('heading', name='sample-skill')).to_be_visible()
+                browser_api.expect(page.get_by_role('heading', name='pending-skill')).to_have_count(0)
+                browser_api.expect(query).to_have_value('')
+                browser_api.expect(include).not_to_be_checked()
+                browser_api.expect(query).to_be_focused()
+                browser_api.expect(clear).to_have_count(0)
+                browser.close()
+        finally:
+            server.shutdown()
+            worker.join()
+
 def test_browser_review_and_withdraw(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])

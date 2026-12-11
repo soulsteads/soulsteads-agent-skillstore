@@ -149,6 +149,17 @@ async function navigate(next) {
           await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(filter.checked && { status: 'open' }) });
         if (!current()) return;
         status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
+        if (catalog && q && !items.length) {
+          const empty = el('div', null, 'panel card');
+          empty.append(el('h3', 'No matching skills'),
+            el('p', 'Try a different search, or clear the filters to return to the default catalog.'),
+            button('Clear filters', () => {
+              form.reset();
+              query.focus();
+              form.requestSubmit(submit);
+            }, 'primary'));
+          grid.append(empty);
+        }
         for (const item of items) {
           const card = el('article', null, 'panel card');
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
