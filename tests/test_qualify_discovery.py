@@ -302,12 +302,13 @@ def test_opencode_qualification_waits_for_native_catalog(qualify, tmp_path, case
     binary = tmp_path / "opencode-fixture"
     binary.write_text(f"#!{sys.executable}\n" + f'''
 from base64 import b64encode
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import sys
 from threading import Thread
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 assert sys.argv[1:] == ["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"]
@@ -348,9 +349,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-with HTTPServer(("127.0.0.1",0), Handler) as server:
+# HTTPServer performs a reverse DNS lookup before accepting requests. This
+# synthetic loopback fixture has no need to resolve its own address.
+with TCPServer(("127.0.0.1",0), Handler) as server:
     host = "localhost" if case == "unsafe_url" else "127.0.0.1"
-    print(json.dumps({{"url": f"http://{{host}}:{{server.server_port}}"}}), flush=True)
+    print(json.dumps({{"url": f"http://{{host}}:{{server.server_address[1]}}"}}), flush=True)
     # A missing catalog control must not pass even if the active entry is listed.
     if case == "no_control":
         server.timeout = 3
@@ -371,8 +374,8 @@ with HTTPServer(("127.0.0.1",0), Handler) as server:
     summary = json.loads(result.stdout)
     phases = summary["runtimes"]["opencode"]
     status = {"ready": "pass", "leak": "incompatible"}.get(case, "probe_error")
-    assert result.returncode == (0 if case == "ready" else 1)
-    assert [phases[phase]["status"] for phase in qualify.PHASES] == [status] * 3
+    assert result.returncode == (0 if case == "ready" else 1), phases
+    assert [phases[phase]["status"] for phase in qualify.PHASES] == [status] * 3, phases
     if case == "ready":
         assert all(phases[phase]["observed"]["attempts"] == 2 for phase in qualify.PHASES)
     if case == "unsafe_url":
