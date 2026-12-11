@@ -82,6 +82,11 @@ def probe_process(command, cwd, env, evidence, **pipes):
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                except PermissionError:
+                    # Darwin can report EPERM for a group containing only
+                    # zombies. Confirm that our direct child is waitable.
+                    if sys.platform != "darwin" or process.poll() is None:
+                        raise
                 process.wait(timeout=3)
 
 

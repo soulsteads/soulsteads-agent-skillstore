@@ -365,7 +365,7 @@ with HTTPServer(("127.0.0.1",0), Handler) as server:
     state = tmp_path / "state"
     result = subprocess.run(
         [sys.executable, "-B", qualify.__file__, "--state", str(state), "--opencode", str(binary)],
-        capture_output=True, text=True, timeout=18,
+        capture_output=True, text=True, timeout=len(qualify.PHASES) * (qualify.TIMEOUT + 5) + 15,
     )
     assert result.stdout, result.stderr
     summary = json.loads(result.stdout)

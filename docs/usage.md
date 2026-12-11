@@ -67,16 +67,32 @@ switch to plain HTTP to resolve trust errors.
 Omitting `--private-read` permits anonymous inspection, including pending
 candidates and proposals. Keep separate tokens for agents and reviewers.
 
-## systemd listener
+## Background listener
 
-`service install` writes one new Linux systemd unit for the foreground registry
+`service install` writes one new service definition for the foreground registry
 listener. It always uses an explicit absolute existing `--store` directory and
 runs `serve --host 127.0.0.1 --port 8765 --private-read`. It does **not**
 initialize, open, or create a registry, put tokens or other secrets in the
-unit, run `systemctl`, or start a manager. Create and administer the registry
+unit, or start the service. Create and administer the registry
 separately. The installer resolves the installed canonical executable (including
 a uv symlink) and refuses an unavailable or unsafe launch target instead of
 writing a unit that cannot start.
+
+### macOS launchd
+
+```sh
+soulsteads-skillstore --store /absolute/path/to/registry service install --user
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.skillstore.plist"
+launchctl print "gui/$(id -u)/org.soulsteads.skillstore"
+```
+
+Stop the listener with `launchctl bootout "gui/$(id -u)/org.soulsteads.skillstore"`.
+For a system listener, run the installer with `--system --run-as USER` as an
+administrator and load `/Library/LaunchDaemons/org.soulsteads.skillstore.plist`
+in the `system` domain. The existing non-root account needs access to the
+registry and the installed launcher.
+
+### Linux systemd
 
 User units use `$XDG_CONFIG_HOME/systemd/user/` (or `~/.config/systemd/user/`)
 and default to `--user`. Preview first; a real install creates the final unit
