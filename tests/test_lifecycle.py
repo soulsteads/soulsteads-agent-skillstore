@@ -61,6 +61,52 @@ def test_unreviewed_self_agent_and_withdrawal_guards(store,tmp_path):
     with pytest.raises(NotReviewed): Installation(tmp_path/"skills").install(store,"receipt-check","1.0.0")
 
 
+def test_preview_refuses_withdrawn_release_like_install(store, tmp_path):
+    release(store)
+    target = Installation(tmp_path / "skills")
+    store.withdraw("receipt-check", "1.0.0", make_actor("reviewer"), "withdrawn fixture")
+
+    with pytest.raises(NotReviewed, match="reviewed"):
+        target.preview(store, "receipt-check", "1.0.0")
+    with pytest.raises(NotReviewed, match="reviewed"):
+        target.install(store, "receipt-check", "1.0.0")
+    assert not (tmp_path / "skills" / "receipt-check").exists()
+
+
+def test_identical_release_provenance_replacement_and_rollback(store, tmp_path):
+    files = tree()
+    store.submit(pkg.pack(files), "1.0.0", make_actor("author-a"),
+                 {"uri": "https://example.org/a.git", "revision": "revision-a"})
+    receipt_a = store.review("receipt-check", "1.0.0", "approve", make_actor("reviewer"), "Review A")
+    store_b = LocalStore.init(tmp_path / "registry-b", ["reviewer-b"])
+    store_b.submit(pkg.pack(files), "1.0.0", make_actor("author-b"),
+                   {"uri": "https://example.org/b.git", "revision": "revision-b"})
+    receipt_b = store_b.review("receipt-check", "1.0.0", "approve", make_actor("reviewer-b"), "Review B")
+    assert receipt_a["digest"] == receipt_b["digest"]
+    assert receipt_a["provenance"] != receipt_b["provenance"]
+    assert receipt_a["review"] != receipt_b["review"]
+
+    target = Installation(tmp_path / "skills")
+    installed_a = target.install(store, "receipt-check", "1.0.0")
+    installed_b = target.install(store_b, "receipt-check", "1.0.0")
+    assert installed_b["store"] == store_b.location
+    assert installed_b["provenance"] == receipt_b["provenance"]
+    assert installed_b["review"] == receipt_b["review"]
+    after_b = target.status()["installed"][0]
+    assert after_b["history"][0]["receipt"]["provenance"] == installed_a["provenance"]
+    assert target.install(store_b, "receipt-check", "1.0.0") == {k: v for k, v in after_b.items() if k != "local"}
+    assert target.status()["installed"][0]["history"] == after_b["history"]
+
+    restored = target.rollback("receipt-check", "1.0.0")
+    assert restored["store"] == store.location
+    assert restored["provenance"] == installed_a["provenance"]
+    assert restored["review"] == installed_a["review"]
+    status = Installation(tmp_path / "skills").status()["installed"][0]
+    assert status["store"] == store.location
+    assert status["provenance"] == installed_a["provenance"]
+    assert [entry["receipt"]["store"] for entry in status["history"]] == [store.location, store_b.location]
+
+
 def test_proposal_needs_independent_review(store):
     release(store)
     proposal=store.propose(pkg.pack(tree("Reply with PROPOSED.")),"receipt-check",make_actor("worker","agent"),"Clearer response","1.0.0")

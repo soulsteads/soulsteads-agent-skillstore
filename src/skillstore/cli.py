@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import package as pkg
-from .errors import SkillstoreError, UsageError
+from .errors import NotFound, SkillstoreError, UsageError
 from .install import Installation
 from .remote import RemoteStore, open_store
 from .store import LocalStore, make_actor
@@ -201,7 +201,14 @@ def execute(a):
         if c=="migrate-state": return target.migrate_state()
         if c=="session-begin": return target.session_begin(a.label)
         if c=="session-end": return target.session_end(a.session)
-    store=open_store(a.store)
+    store_error = None
+    try:
+        store=open_store(a.store)
+    except NotFound as exc:
+        if c != "mcp":
+            raise
+        store = None
+        store_error = exc.message
     if c == 'tracked':
         return execute_tracked(store, a)
     if c=="search": return store.list_skills(a.query)
@@ -260,7 +267,8 @@ def execute(a):
             if isinstance(store, RemoteStore) and not store.token:
                 raise UsageError("MCP contributions to a remote registry require SKILLSTORE_TOKEN")
             source = ContributionSource(a.source_root)
-        serve(store,target,source=source,actor=make_actor(a.actor or "mcp-contributor", "agent"),backup=backup); return None
+        serve(store,target,source=source,actor=make_actor(a.actor or "mcp-contributor", "agent"),backup=backup,
+              store_error=store_error); return None
     if not isinstance(store,LocalStore): raise UsageError("this operation requires direct local store access")
     if c == "serve-mcp":
         from .mcp_http import serve

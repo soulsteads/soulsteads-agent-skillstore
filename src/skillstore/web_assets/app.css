@@ -207,6 +207,7 @@ dialog { width: min(42rem, calc(100% - 1.5rem)); max-height: 85dvh; }
 dialog::backdrop { background: rgb(20 33 58 / 72%); }
 .dialog-header { justify-content: space-between; margin-bottom: .7rem; }
 .release { margin: .75rem 0; box-shadow: none; }
+.release-target { outline: 3px solid var(--accent, #6252c8); outline-offset: 3px; }
 .release button { margin: 0 .35rem .35rem 0; }
 details { margin: .65rem 0; }
 summary { cursor: pointer; font-weight: 700; color: var(--ss-primary-hover); }

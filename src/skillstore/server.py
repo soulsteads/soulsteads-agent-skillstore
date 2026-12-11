@@ -54,7 +54,7 @@ METHODS = {
 
 TRACKED_METHODS = {
     'tracked_access': (),
-    'tracked_owners': (),
+    'tracked_owners': ('after_owner',),
     'tracked_list': ('owner', 'after_name'),
     'tracked_history': ('owner', 'name', 'before_revision'),
     'tracked_package': ('owner', 'name', 'revision'),

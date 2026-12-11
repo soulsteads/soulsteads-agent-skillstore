@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shutil
 import signal
 import subprocess
 from tempfile import TemporaryDirectory
@@ -18,6 +19,10 @@ _OID = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})\Z')
 _REF = re.compile(r'refs/(?:heads|tags|remotes)/[a-zA-Z0-9._/-]+\Z')
 _TREE_LIMIT = 512 * 1024
 LOCAL_SOURCE = 'local:git'
+
+
+class _ObjectFormatMismatch(Exception):
+    """The server explicitly rejected the default SHA-1 client object format."""
 
 
 def _remote_env(root):
@@ -41,30 +46,45 @@ def _git(repo, limit, *args, env=None, fetch=False):
     timeout = 'timed out fetching the Git remote' if fetch else 'timed out reading Git objects'
     try:
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE if fetch else subprocess.DEVNULL,
+                                   start_new_session=True)
     except FileNotFoundError as exc:
         raise UsageError('Git-backed skills require the git executable') from exc
     with process, selectors.DefaultSelector() as ready:
         output = bytearray()
+        error_output = bytearray()
         deadline = time.monotonic() + (30 if fetch else 15)
         stream = process.stdout
         assert stream is not None
         ready.register(stream, selectors.EVENT_READ)
+        if process.stderr is not None:
+            ready.register(process.stderr, selectors.EVENT_READ)
         completed = False
         try:
-            while True:
+            while ready.get_map():
                 remaining = deadline - time.monotonic()
-                if remaining <= 0 or not ready.select(remaining):
+                if remaining <= 0:
                     raise ValidationFailed(timeout)
-                chunk = os.read(stream.fileno(), min(65536, limit + 1 - len(output)))
-                if not chunk:
-                    break
-                output.extend(chunk)
-                if len(output) > limit:
-                    raise ValidationFailed('Git source exceeds package limits')
+                events = ready.select(remaining)
+                if not events:
+                    raise ValidationFailed(timeout)
+                for key, _ in events:
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                    if not chunk:
+                        ready.unregister(key.fileobj)
+                        continue
+                    if key.fileobj is stream:
+                        output.extend(chunk)
+                        if len(output) > limit:
+                            raise ValidationFailed('Git source exceeds package limits')
+                    elif len(error_output) < 4096:
+                        error_output.extend(chunk[:4096 - len(error_output)])
             status = process.wait(timeout=max(0.1, deadline - time.monotonic()))
             completed = True
             if status:
+                if b'mismatched algorithms: client sha1; server sha256' in error_output:
+                    raise _ObjectFormatMismatch
                 raise ValidationFailed(failure)
             return bytes(output)
         except subprocess.TimeoutExpired as exc:
@@ -118,9 +138,19 @@ def _remote_files(uri, path, revision, expected_name):
         root = Path(scratch)
         env = _remote_env(root)
         _git(root, 4096, 'init', '--bare', '--quiet', '--template=', '.', env=env)
-        _git(root, 4096, '-c', 'http.sslVerify=true', '-c', 'http.followRedirects=false',
-             '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--depth=1', '--no-tags',
-             '--no-recurse-submodules', '--no-auto-gc', '--', uri, revision, env=env, fetch=True)
+        try:
+            _git(root, 4096, '-c', 'http.sslVerify=true', '-c', 'http.followRedirects=false',
+                 '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--depth=1', '--no-tags',
+                 '--no-recurse-submodules', '--no-auto-gc', '--', uri, revision, env=env, fetch=True)
+        except _ObjectFormatMismatch:
+            # Retry only when Git positively identifies the SHA-1/SHA-256 mismatch.
+            shutil.rmtree(root)
+            root.mkdir(mode=0o700)
+            _git(root, 4096, 'init', '--bare', '--quiet', '--template=',
+                 '--object-format=sha256', '.', env=env)
+            _git(root, 4096, '-c', 'http.sslVerify=true', '-c', 'http.followRedirects=false',
+                 '-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--depth=1', '--no-tags',
+                 '--no-recurse-submodules', '--no-auto-gc', '--', uri, revision, env=env, fetch=True)
         return _committed_files(root, path, 'FETCH_HEAD', uri, expected_name, env=env,
                                 pinned=revision if _OID.fullmatch(revision) else None)
 

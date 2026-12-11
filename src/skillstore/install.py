@@ -268,8 +268,15 @@ class Installation:
                 result["removed"] = list(state["removed"].values())
             return result
 
+    @staticmethod
+    def _require_reviewed(release):
+        if (release["status"] != "reviewed" or not release.get("review")
+                or release["review"].get("digest_reviewed") != release["digest"]):
+            raise NotReviewed("installation requires a reviewed version with its matching reviewed digest")
+
     def preview(self, store, name, version=None, *, recover=True):
         release = store.release(name, version)
+        self._require_reviewed(release)
         files = pkg.unpack(store.package(name, release["version"]))
         pkg.verify_digest(files, release["digest"], "download")
         pkg.require_valid(files, name)
@@ -281,14 +288,14 @@ class Installation:
 
     def install(self, store, name, version=None):
         release = store.release(name, version)
-        if release["status"] != "reviewed" or not release.get("review") or release["review"].get("digest_reviewed") != release["digest"]:
-            raise NotReviewed("installation requires a reviewed version with its matching reviewed digest")
+        self._require_reviewed(release)
         files = pkg.unpack(store.package(name, release["version"]))
         pkg.verify_digest(files, release["digest"], "download")
         pkg.require_valid(files, name)
         # Re-check status after download, before publication into the local target.
         fresh = store.release(name, release["version"])
-        if fresh["status"] != "reviewed" or fresh["digest"] != release["digest"]:
+        self._require_reviewed(fresh)
+        if fresh["digest"] != release["digest"]:
             raise NotReviewed("release changed or was withdrawn during download")
         receipt = {"name": name, "version": release["version"], "digest": release["digest"],
                    "store": store.location, "provenance": release["provenance"], "review": release["review"]}
@@ -301,7 +308,11 @@ class Installation:
         self._idle(state)
         previous = state["installed"].get(name)
         self._clean(name, previous)
-        if previous and previous["digest"] == receipt["digest"] and previous["version"] == receipt["version"]:
+        same_release = previous and all(
+            previous.get(field) == receipt.get(field)
+            for field in ("version", "digest", "store", "provenance", "review")
+        )
+        if same_release:
             return previous
         self._same_filesystem()
         txid = secrets.token_hex(12)
