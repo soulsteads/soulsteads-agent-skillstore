@@ -65,7 +65,13 @@ $('connect').addEventListener('submit', async (e) => {
   e.preventDefault();
   const token = $('token').value.trim();
   if (!token || session) return;
-  if (!/^[\x21-\x7e]+$/.test(token)) { $('status').textContent = 'Enter a valid access token.'; return; }
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    $('status').textContent = 'Enter a valid access token.';
+    $('token').focus();
+    return;
+  }
+  const focusInConnect = () => document.activeElement === document.body
+    || $('connect-panel').contains(document.activeElement);
   const active = { token, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false } };
   session = active;
   $('token').value = '';
@@ -78,11 +84,18 @@ $('connect').addEventListener('submit', async (e) => {
     document.querySelector('[data-section="administration"]').hidden = !active.tracked.review;
     document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
     document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
+    const moveFocus = focusInConnect();
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
+    if (moveFocus) tabs.find(tab => tab.dataset.section === 'catalog').focus();
     await navigate('catalog');
   } catch (error) {
-    if (session === active) { reset(); $('status').textContent = error.message; }
+    if (session === active) {
+      const moveFocus = focusInConnect();
+      reset();
+      $('status').textContent = error.message;
+      if (moveFocus) $('token').focus();
+    }
   }
 });
 $('disconnect').addEventListener('click', () => { reset(); $('token').focus(); });
@@ -126,6 +139,7 @@ async function navigate(next) {
     const submit = el('button', 'Apply filters');
     form.append(submit); view.append(form, grid);
     const load = async () => {
+      const fromSubmit = document.activeElement === submit;
       submit.disabled = true;
       status.textContent = 'Loading…'; grid.replaceChildren();
       try {
@@ -144,7 +158,12 @@ async function navigate(next) {
           grid.append(card);
         }
       } catch (error) { if (current()) status.textContent = error.message; }
-      finally { if (current()) submit.disabled = false; }
+      finally {
+        if (current()) {
+          submit.disabled = false;
+          if (fromSubmit && document.activeElement === document.body) submit.focus();
+        }
+      }
     };
     form.addEventListener('submit', (e) => { e.preventDefault(); if (!submit.disabled) load(); });
     await load();
