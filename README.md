@@ -107,6 +107,43 @@ filenames and `:` in package metadata.
 
 ## Quickstart
 
+### Start a private Linux user service
+
+On Linux with a running systemd user manager and a free port 8765, run:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service)
+```
+
+This installs the checksum-verified release in your user data directory, creates
+an empty private registry and a non-reviewer agent token file, and starts the
+loopback user service. It prints `http://127.0.0.1:8765/v1/health` and the path
+to the private token file without printing its contents. This release serves a
+JSON API, not a browser workspace. Use `--prepare-service` instead if you want
+the unit installed without starting it. An existing service or install directory
+is not overwritten. Stop it with
+`systemctl --user disable --now soulsteads-agent-skillstore.service`.
+
+### Try a disposable registry without systemd
+
+Run this in Bash; no checkout is needed:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+```
+
+The script verifies the
+product's pinned release wheel, installs it with PyYAML into a private temporary
+virtual environment, and initializes a local registry. It submits, approves,
+and finds one example skill version. Python 3.11+, `curl`, `uv`, and network
+access to GitHub and the Python package index are required. If you already have
+`soulsteads-skillstore`, run `bash install.sh --installed` to skip the
+installation. The script reports the registry path and elapsed time, and does
+not install a skill into any active skill root. Remove the printed demo
+directory when you no longer need it.
+
+### Walk through the workflow manually
+
 Publish and install a sample skill, then recover it without the registry.
 Run both blocks in the same shell. They work in a disposable directory and
 leave your harness configuration untouched. The `--actor` names in this local
