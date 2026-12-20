@@ -10,6 +10,12 @@
 Review, share, and install versioned agent skills. See exactly what was approved
 and preview changes before installing. Skillstore works on its own.
 
+## Skillstore in action
+
+Browse reviewed skills and see which versions are ready to use. This desktop screenshot uses a demo registry running the dashboard on `main`.
+
+![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
+
 ## Quickstart
 
 [Try it locally](docs/quickstart.md) to install Skillstore and try a sample skill
