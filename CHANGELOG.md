@@ -1,10 +1,26 @@
 # Changelog
 
-## 0.2.0 (proposed)
+## 0.3.0
 
-No previous GitHub tag exists. This candidate covers the complete public default
-branch history through `d5c2c366efaed95e9571baf0cbc453d4cd6a001f` and adds the
-following release-preparation changes.
+- Publish verified Python wheel, source distribution, platform install archives,
+  and an architecture-independent Linux Debian package through GitHub Releases.
+- Add a native Bash installer and Homebrew packaging for the stable channel.
+- Include the standalone Bash quickstart and reviewed Skillstore management and
+  compatibility updates since 0.2.0.
+
+## Rust 0.2.0-beta.1
+
+- First opt-in GitHub prerelease for the native Skillstore preview.
+- Linux AMD64 and ARM64 preview installations require glibc 2.39 or newer.
+  Bash and Homebrew check the supported floor before installing.
+- Use `soulsteads-skillstore-rust` with a separate store during preview. The
+  stable Python commands, packages, and default download channel are preserved.
+
+## 0.2.0
+
+This first published GitHub release covers the public default branch history
+through `d5c2c366efaed95e9571baf0cbc453d4cd6a001f` and adds the following
+release-preparation changes.
 
 ### Highlights
 
