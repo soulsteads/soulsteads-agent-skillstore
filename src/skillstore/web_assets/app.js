@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const tabs = [...$('tabs').querySelectorAll('button')];
-let session, section, revision = 0, detail = 0;
+let session, section, revision = 0, detail = 0, ownerAuthBusy = false;
 let hasProposalDraft;
 let packageFields = 0;
 
@@ -146,10 +146,10 @@ async function startTokenSession(active, token) {
   active.token = undefined;
   savedTokenSelector(selector);
 }
-function managerRequest(action, active, payload = {}) {
+function browserSessionRequest(action, active, payload = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (active.selector) headers['X-Skillstore-Session'] = active.selector;
-  return fetch(`/login/manager/session/${action}`, {
+  return fetch(`/login/${active.sessionMode || 'manager'}/session/${action}`, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers, body: JSON.stringify(payload), signal: active.controller.signal,
   });
@@ -159,7 +159,7 @@ async function rpc(active, method, params = {}) {
   const res = active.tokenSelector ? await tokenSessionRequest('rpc', active.tokenSelector, {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
-  }) : active.selector ? await managerRequest('rpc', active, { method, params }) : await fetch('/v1/rpc', {
+  }) : active.selector ? await browserSessionRequest('rpc', active, { method, params }) : await fetch('/v1/rpc', {
     method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
@@ -176,11 +176,11 @@ async function rpc(active, method, params = {}) {
     throw new RegistryRejection(message);
   }
   if (active.selector && res.status === 401) {
-    const message = 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
+    const message = active.sessionMode === 'owner' ? 'Owner session ended. Sign in again.' : 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
     if (session === active) {
       reset();
       $('status').textContent = message;
-      $('token').focus();
+      if (active.sessionMode === 'owner') $('owner-username').focus(); else focusToken();
     }
     throw new RegistryRejection(message);
   }
@@ -207,23 +207,90 @@ function reset() {
   $('submit').disabled = false;
   $('connect-panel').hidden = false;
   $('tabs').hidden = $('disconnect').hidden = true;
+  $('disconnect').textContent = 'Disconnect';
+  ownerForms();
 }
 $('connect').addEventListener('submit', async (e) => {
   e.preventDefault();
   const token = $('token').value.trim();
-  if (!token || session) return;
+  if (!token || session || ownerAuthBusy) return;
   if (!/^[\x21-\x7e]+$/.test(token)) {
     $('status').textContent = 'Enter a valid access token.';
     $('token').focus();
     return;
   }
+  rememberBrowserMode("token");
   await connect(token);
 });
-async function connect(token, launchTicket, tokenSelector) {
+function ownerForms() {
+  const pending = document.body.hasAttribute('data-owner-pending');
+  const account = document.body.hasAttribute('data-owner-account');
+  const ownerAvailable = pending || account;
+  const dual = ownerAvailable && document.body.hasAttribute('data-manager-session');
+  $('browser-session-choices').hidden = !dual && !account;
+  $('browser-session-choices').querySelector('p').textContent = dual
+    ? 'Continue as the owner, or reopen Skillstore from Manager.' : 'Continue a previously authorized owner session.';
+  $('continue-owner').hidden = !account;
+  $('owner-enrollment').hidden = !pending;
+  $('owner-login').hidden = !account;
+  $('connect-heading').hidden = $('connect-help').hidden = ownerAvailable;
+  const legacy = $('legacy-token-options');
+  legacy.hidden = !ownerAvailable;
+  if (ownerAvailable && !legacy.contains($('connect'))) legacy.append($('connect'));
+}
+function ownerRequest(action,payload) {
+  return fetch('/login/owner/' + action,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+}
+$('owner-enrollment').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (session || ownerAuthBusy || $('owner-enrollment').hidden) return;
+  const button = $('owner-enrollment').querySelector('button');
+  if (button.disabled) return;
+  ownerAuthBusy=button.disabled=$('submit').disabled=true;
+  const code=$('owner-code'),password=$('owner-new-password');
+  const fields={code:code.value,username:$('owner-new-username').value,password:password.value};
+  code.value=password.value='';
+  try {
+    const response=await ownerRequest('enroll',fields);
+    if (response.status===201) {location.reload();return;}
+    $('status').textContent='Could not create account. Check the code and credentials, or reload if the account was already created.';
+  } catch { $('status').textContent='Could not confirm enrollment. Reload and check the sign-in state before retrying.'; }
+  finally {ownerAuthBusy=button.disabled=false; if (!session) $('submit').disabled=false;}
+});
+$('owner-login').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (session || ownerAuthBusy || $('owner-login').hidden) return;
+  const button=$('owner-login').querySelector('button');
+  if (button.disabled) return;
+  ownerAuthBusy=button.disabled=$('submit').disabled=true;
+  rememberBrowserMode('owner');
+  const password=$('owner-password');
+  const fields={username:$('owner-username').value,password:password.value};
+  password.value='';
+  try {
+    const response=await ownerRequest('login',fields);
+    if (!response.ok) {$('status').textContent='Could not sign in. Check your credentials and the bound registry grant.';return;}
+    const {session:selector}=await response.json();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(selector)) throw new Error('Invalid session');
+    await connect(undefined,'owner',selector);
+  } catch {$('status').textContent='Could not confirm sign-in. Try again.';}
+  finally {ownerAuthBusy=button.disabled=false; if (!session) $('submit').disabled=false;}
+});
+function rememberBrowserMode(mode) {
+  // Reload retains this entry; opening another tab does not select this mode.
+  history.replaceState({...history.state, skillstoreBrowserMode: mode}, '');
+}
+function focusToken() {
+  if (!$('legacy-token-options').hidden) $('legacy-token-options').open = true;
+  $('token').focus();
+}
+$('continue-owner').addEventListener('click', () => { if (!session && !ownerAuthBusy) { rememberBrowserMode('owner'); connect(undefined,'owner',undefined,true); } });
+async function connect(token, sessionMode = 'manager', initialSelector, interactive = false, {ticket, tokenSelector} = {}) {
   if (session) return;
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
-  const active = { token, tokenSelector, tokenOpening: Boolean(token), controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
+  const active = { token, tokenSelector, tokenOpening: Boolean(token), sessionMode, selector: initialSelector, controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
     proposalFilters: { query: '', openOnly: true },
     uncertainUploads: new Map(), reconciledUploads: new Map(), updateUploadForm: {} };
   session = active;
@@ -232,14 +299,14 @@ async function connect(token, launchTicket, tokenSelector) {
   $('status').textContent = 'Connecting…';
   try {
     if (token !== undefined) await startTokenSession(active, token);
-    if (token === undefined && !tokenSelector) {
-      const res = await managerRequest('connect', active, { ticket: launchTicket });
+    if (token === undefined && !active.selector && !tokenSelector) {
+      const res = await browserSessionRequest('connect', active, sessionMode === 'manager' ? {ticket} : {});
       if (session !== active) return;
-      if (res.status === 401) throw new Error('Manager launch ended. Reopen Skillstore from Manager or enter an access token.');
-      if (!res.ok) throw new Error('Manager session unavailable. Enter an access token to connect manually.');
+      if (res.status === 401) { reset(); if (interactive) $('status').textContent = 'No active ' + sessionMode + ' session. Sign in again or choose another connection.'; return; }
+      if (!res.ok) throw new Error(active.sessionMode === 'owner' ? 'Owner session unavailable. Sign in again.' : 'Manager session unavailable. Enter an access token to connect manually.');
       const { session: selector } = await res.json();
       if (typeof selector !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(selector)) {
-        throw new Error('Manager session unavailable. Enter an access token to connect manually.');
+        throw new Error(active.sessionMode === 'owner' ? 'Owner session unavailable. Sign in again.' : 'Manager session unavailable. Enter an access token to connect manually.');
       }
       active.selector = selector;
     }
@@ -247,12 +314,14 @@ async function connect(token, launchTicket, tokenSelector) {
     active.tracked = await rpc(active, 'tracked_access');
     if (session !== active) return;
     active.tokenOpening = false;
+    rememberBrowserMode(active.selector ? active.sessionMode : 'token');
     document.querySelector('[data-section="administration"]').hidden = !active.tracked.review;
     document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
     document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
     const moveFocus = focusInConnect();
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
+    $('disconnect').textContent = active.sessionMode === 'owner' && active.selector ? 'Sign out' : 'Disconnect';
     if (moveFocus) tabs.find(tab => tab.dataset.section === 'catalog').focus();
     await navigate('catalog');
   } catch (error) {
@@ -260,7 +329,7 @@ async function connect(token, launchTicket, tokenSelector) {
       const moveFocus = focusInConnect();
       reset();
       $('status').textContent = error.message;
-      if (moveFocus) $('token').focus();
+      if (moveFocus) active.sessionMode === 'owner' ? $('owner-username').focus() : focusToken();
     }
   }
 }
@@ -279,13 +348,13 @@ $('disconnect').addEventListener('click', async () => {
     } finally {
       $('submit').disabled = false;
     }
-    $('token').focus();
+    focusToken();
     return;
   }
   if (active?.selector) {
     control.disabled = true;
     try {
-      const res = await managerRequest('logout', active);
+      const res = await browserSessionRequest('logout', active);
       if (res.status !== 204 && res.status !== 401) throw new Error('Disconnect was not confirmed.');
     } catch {
       if (session === active) $('status').textContent = 'Disconnect was not confirmed. Try again.';
@@ -294,7 +363,7 @@ $('disconnect').addEventListener('click', async () => {
       control.disabled = false;
     }
   }
-  if (session === active) { reset(); $('token').focus(); }
+  if (session === active) { rememberBrowserMode('signed-out'); reset(); if (active?.sessionMode === 'owner') $('owner-username').focus(); else focusToken(); }
 });
 function mayCloseDetail() {
   if (session?.writing) return false;
@@ -311,13 +380,7 @@ $('detail').addEventListener('close', () => {
   }
 });
 window.addEventListener('pagehide', reset);
-function restoreTokenSession() {
-  const selector = savedTokenSelector();
-  if (!selector || !/^[A-Za-z0-9_-]{32}$/.test(selector)) return false;
-  void connect(undefined, undefined, selector);
-  return true;
-}
-window.addEventListener('pageshow', event => { if (event.persisted) restoreTokenSession(); });
+window.addEventListener('pageshow', event => { if (event.persisted) void restoreBrowserMode(); });
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
 
 async function navigate(next, {focusProposal} = {}) {
@@ -1699,12 +1762,32 @@ async function openDetail(catalog, item, targetVersion = null) {
 }
 $('detail').addEventListener('cancel', (e) => { if (session?.writing) e.preventDefault(); });
 reset();
-// The shared cookie is not enough to attach a tab to a Manager launch.
-if (location.hash.startsWith('#manager-launch=')) {
-  const ticket = location.hash.slice('#manager-launch='.length);
-  history.replaceState(history.state, '', location.pathname + location.search);
-  savedTokenSelector(null);
-  if (document.body.hasAttribute('data-manager-session') && /^[A-Za-z0-9_-]{43}$/.test(ticket)) {
-    connect(undefined, ticket);
+async function restoreBrowserMode() {
+  if (session || ownerAuthBusy) return;
+  if (location.hash.startsWith('#manager-launch=')) {
+    const ticket = location.hash.slice('#manager-launch='.length);
+    history.replaceState({...history.state, skillstoreBrowserMode: 'manager'}, '', location.pathname + location.search);
+    if (document.body.hasAttribute('data-manager-session') && /^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+      await connect(undefined, 'manager', undefined, true, {ticket});
+    } else $('status').textContent = 'Reopen Skillstore from Manager to connect again.';
+    return;
   }
-} else restoreTokenSession();
+  const preference = history.state?.skillstoreBrowserMode;
+  if (preference === 'signed-out') return;
+  if (preference === 'manager') {
+    $('status').textContent = 'Reopen Skillstore from Manager to connect again.';
+    return;
+  }
+  const ownerAccount = document.body.hasAttribute('data-owner-account');
+  const ownerPending = document.body.hasAttribute('data-owner-pending');
+  if (preference === 'token' || (!preference && !ownerAccount && !ownerPending)) {
+    const tokenSelector = savedTokenSelector();
+    if (tokenSelector && /^[A-Za-z0-9_-]{32}$/.test(tokenSelector)) {
+      await connect(undefined, 'token', undefined, false, {tokenSelector});
+      return;
+    }
+  }
+  if (preference === 'owner' && ownerAccount) await connect(undefined, 'owner');
+}
+ownerForms();
+void restoreBrowserMode();

@@ -158,7 +158,81 @@ class IssueHandler(BaseHTTPRequestHandler):
             self._reply(status, result)
 
 
-class ManagerLaunch(UnixStreamServer):
+class RegistryBrowserSessions:
+    """Shared browser-only authority; callers provide availability, store and session state."""
+
+    def current_access(self, key_digest):
+        actor = access_actor(self.store, key_digest)
+        if (actor is None or not isinstance(actor['actor'], str) or not actor['actor']
+                or actor['kind'] not in ('human', 'agent', 'service')):
+            return None
+        who, kind = actor['actor'], actor['kind']
+        policy = self.store.config()['policy']
+        reviewer = who in policy['reviewers']
+        # Membership also gates withdrawal, even when agents cannot review.
+        review = reviewer and (kind != 'agent' or bool(policy.get('allow_agent_review')))
+        return Access(key_digest, who, kind, kind == 'human' and actor['tracked_operator'],
+                      reviewer, review, review and bool(policy.get('allow_self_review')))
+
+    def cookie_digest(self, headers):
+        matches = []
+        for value in headers.get_all('Cookie', []):
+            for part in value.split(';'):
+                name, _, token = part.strip().partition('=')
+                if name == self.cookie_name:
+                    matches.append(token)
+        if len(matches) == 1 and SECRET.fullmatch(matches[0]):
+            return _hash(matches[0])
+        return None
+
+    def browser_session(self, digest, selector=None):
+        # Caller must hold the registry lock; the same lock protects token changes.
+        entry = self.sessions.get(digest)
+        if entry is None or not self.available():
+            raise signed_out()
+        if selector is not None and not secrets.compare_digest(entry.selector, selector):
+            raise signed_out()
+        if entry.deadline <= time.monotonic() or entry.access != self.current_access(entry.access.key_digest):
+            self.sessions.pop(digest, None)
+            raise signed_out()
+        return entry
+
+    def browser_operation(self, path, digest, selector, data):
+        if path == RPC_PATH:
+            method, params = rpc_input(data)
+        with self.store._lock():
+            entry = self.browser_session(digest, selector)
+            if path == CONNECT_PATH:
+                return self.connect_session(digest, entry, data)
+            if entry.pending_digest is not None:
+                raise signed_out()
+            if path == LOGOUT_PATH:
+                # Do not clear the browser cookie in a potentially delayed response:
+                # another redemption may already have replaced it in this browser.
+                del self.sessions[digest]
+                return 204, None
+            actor = entry.access.native_actor()
+            if method not in TRACKED_METHODS or method == 'tracked_access':
+                return 200, {'ok': True, 'result': dispatch(self.store, method, params, actor)}
+
+        @contextmanager
+        def authority():
+            with self.store._lock():
+                if self.browser_session(digest, selector) is not entry:
+                    raise signed_out()
+                yield
+
+        # The private tracked writer may wait on SQLite. Re-admit the session
+        # after that wait and hold its authority through the native transaction.
+        result = dispatch(self.store, method, params, actor, tracked_authority=authority)
+        return 200, {'ok': True, 'result': result}
+
+
+    def connect_session(self, digest, entry, data):
+        return 200, {'session': entry.selector}
+
+
+class ManagerLaunch(RegistryBrowserSessions, UnixStreamServer):
     browser_paths = frozenset({REDEEM_PATH, CONNECT_PATH, RPC_PATH, LOGOUT_PATH})
 
     def __init__(self, filename, authority, origin, store):
@@ -241,32 +315,8 @@ class ManagerLaunch(UnixStreamServer):
             self.tickets[_hash(ticket)] = (now + TICKET_TTL, access)
             return 200, {'ticket': ticket}
 
-    def current_access(self, key_digest):
-        actor = access_actor(self.store, key_digest)
-        if (actor is None or not isinstance(actor['actor'], str) or not actor['actor']
-                or actor['kind'] not in ('human', 'agent', 'service')):
-            return None
-        who, kind = actor['actor'], actor['kind']
-        policy = self.store.config()['policy']
-        reviewer = who in policy['reviewers']
-        # Membership also gates withdrawal, even when agents cannot review.
-        review = reviewer and (kind != 'agent' or bool(policy.get('allow_agent_review')))
-        return Access(key_digest, who, kind, kind == 'human' and actor['tracked_operator'],
-                      reviewer, review, review and bool(policy.get('allow_self_review')))
-
     def advertised(self, request):
         return exact_header(request.headers, 'Host', self.authority) and self.available()
-
-    def cookie_digest(self, headers):
-        matches = []
-        for value in headers.get_all('Cookie', []):
-            for part in value.split(';'):
-                name, _, token = part.strip().partition('=')
-                if name == self.cookie_name:
-                    matches.append(token)
-        if len(matches) == 1 and SECRET.fullmatch(matches[0]):
-            return _hash(matches[0])
-        return None
 
     def redeem(self, request, data):
         try:
@@ -293,56 +343,17 @@ class ManagerLaunch(UnixStreamServer):
                 now + TICKET_TTL, entry[1], secrets.token_urlsafe(32), ticket_digest)
         return f'{self.cookie_name}={token}; Path={COOKIE_PATH}; Max-Age={SESSION_TTL}; Secure; HttpOnly; SameSite=Strict'
 
-    def browser_session(self, digest, selector=None):
-        # Caller must hold the registry lock; the same lock protects token changes.
-        entry = self.sessions.get(digest)
-        if entry is None or not self.available():
+    def connect_session(self, digest, entry, data):
+        try:
+            launch = json.loads(data)
+        except (ValueError, RecursionError):
+            raise signed_out() from None
+        if (entry.pending_digest is None or not isinstance(launch, dict) or set(launch) != {'ticket'}
+                or not isinstance(launch['ticket'], str) or not SECRET.fullmatch(launch['ticket'])
+                or not secrets.compare_digest(entry.pending_digest, _hash(launch['ticket']))):
             raise signed_out()
-        if selector is not None and not secrets.compare_digest(entry.selector, selector):
-            raise signed_out()
-        if entry.deadline <= time.monotonic() or entry.access != self.current_access(entry.access.key_digest):
-            self.sessions.pop(digest, None)
-            raise signed_out()
-        return entry
-
-    def browser_operation(self, path, digest, selector, data):
-        if path == RPC_PATH:
-            method, params = rpc_input(data)
-        with self.store._lock():
-            entry = self.browser_session(digest, selector)
-            if path == CONNECT_PATH:
-                try:
-                    launch = json.loads(data)
-                except (ValueError, RecursionError):
-                    raise signed_out() from None
-                if (entry.pending_digest is None or not isinstance(launch, dict) or set(launch) != {'ticket'}
-                        or not isinstance(launch['ticket'], str) or not SECRET.fullmatch(launch['ticket'])
-                        or not secrets.compare_digest(entry.pending_digest, _hash(launch['ticket']))):
-                    raise signed_out()
-                self.sessions[digest] = replace(entry, deadline=time.monotonic() + SESSION_TTL, pending_digest=None)
-                return 200, {'session': entry.selector}
-            if entry.pending_digest is not None:
-                raise signed_out()
-            if path == LOGOUT_PATH:
-                # Do not clear the browser cookie in a potentially delayed response:
-                # another redemption may already have replaced it in this browser.
-                del self.sessions[digest]
-                return 204, None
-            actor = entry.access.native_actor()
-            if method not in TRACKED_METHODS or method == 'tracked_access':
-                return 200, {'ok': True, 'result': dispatch(self.store, method, params, actor)}
-
-        @contextmanager
-        def authority():
-            with self.store._lock():
-                if self.browser_session(digest, selector) is not entry:
-                    raise signed_out()
-                yield
-
-        # The private tracked writer may wait on SQLite. Re-admit the session
-        # after that wait and hold its authority through the native transaction.
-        result = dispatch(self.store, method, params, actor, tracked_authority=authority)
-        return 200, {'ok': True, 'result': result}
+        self.sessions[digest] = replace(entry, deadline=time.monotonic() + SESSION_TTL, pending_digest=None)
+        return 200, {'session': entry.selector}
 
     def browser_post(self, request):
         request.close_connection = True

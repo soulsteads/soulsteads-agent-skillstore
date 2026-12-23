@@ -58,8 +58,8 @@ def launch_env(config):
 
 
 @contextmanager
-def serve(registry, config, *, private=True):
-    with subprocess.Popen(command(registry, private=private), env=launch_env(config),
+def serve(registry, config, *, private=True, extra_args=()):
+    with subprocess.Popen(command(registry, private=private) + list(extra_args), env=launch_env(config),
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as process:
         try:
             assert process.stderr is not None
@@ -496,3 +496,4 @@ def test_tracked_session_rechecks_key_after_waiting_for_sqlite(registry, launch_
     finally:
         db.close()
     assert library.tracked_history('fixture') == [initial]
+

@@ -241,6 +241,47 @@ rotating the old key stops further use without waiting for cookie expiry. Use
 **Disconnect** to end the session. The dashboard's session API is separate
 from `/v1/rpc`; normal manual access-token entry, CLI and MCP are unchanged.
 
+## Optional first-owner sign-in (stable Python)
+
+A locally managed private registry can opt into a browser owner account
+without replacing its existing human, reviewer, agent, service, or MCP grants.
+The local service owner selects **one existing human actor with exactly one
+current registry token**. That exact grant and its current permissions remain
+the authority; creating a browser owner account does not grant reviewer or
+operator access.
+
+Prepare a new owner-private directory and issue a one-time code from the
+service owner's terminal:
+
+```sh
+owner_dir="$HOME/.config/skillstore-browser-owner"
+install -d -m 700 "$owner_dir"
+soulsteads-skillstore --store /absolute/registry issue-owner-enrollment \
+  --browser-owner-dir "$owner_dir" --human-actor operator
+soulsteads-skillstore --store /absolute/registry serve --host 127.0.0.1 \
+  --port 8765 --private-read --browser-owner-dir "$owner_dir"
+```
+
+Open the printed local URL. Enter the code first, choose your username and
+password (at least 15 characters), create the account, then sign in normally.
+The code expires after 30 minutes; repeat the local issuance command only
+while enrollment is unused. Once an account exists the command refuses to
+replace it. The private owner record stores a salted password verifier and
+a reference to the exact existing registry grant, not the bearer token.
+Revoking/rotating that grant or changing its permissions prevents owner sign-in
+and further browser session use. No automatic account rebinding or reset is
+provided. Use **Sign out** to revoke the owner browser session; the existing
+manual token login remains available as a separate option.
+
+This is an explicit stable Python loopback setup; it is not enabled by the
+default installer. Rust beta and remote registry connections retain their
+existing token connection flow; Manager launch tickets and machine/MCP bearer
+credentials remain separate. With both browser modes configured, a new tab can
+explicitly continue the owner session or be opened from Manager with a fresh
+launch ticket. Reloading resumes a selected owner or manual access-token session
+if it is still valid. Reloading a Manager tab requires reopening from Manager;
+it does not switch to an owner or access-token identity.
+
 ## MCP
 
 For MCP, launch `soulsteads-skillstore --store PATH_OR_URL mcp --target SKILLS_DIRECTORY`

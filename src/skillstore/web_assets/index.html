@@ -20,13 +20,37 @@
   <main id="workspace" class="workspace" tabindex="-1">
     <section id="connect-panel" class="panel welcome">
       <p class="eyebrow">SKILL REGISTRY</p>
-      <h2>Connect to your registry</h2>
-      <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
+      <h2 id="connect-heading">Connect to your registry</h2>
+      <p id="connect-help">Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
+      <form id="owner-enrollment" hidden>
+        <h2>Create the first owner account</h2>
+        <label for="owner-code">One-time enrollment code</label>
+        <input id="owner-code" type="password" autocomplete="off" maxlength="43" required>
+        <details><summary>Where to find the enrollment code</summary><p>The service owner issues it from a local terminal using Skillstore’s issue-owner-enrollment command. The code expires in 30 minutes.</p></details>
+        <label for="owner-new-username">Username</label>
+        <input id="owner-new-username" autocomplete="username" maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required>
+        <label for="owner-new-password">Password</label>
+        <input id="owner-new-password" type="password" autocomplete="new-password" minlength="15" maxlength="512" required>
+        <button type="submit">Create account</button>
+      </form>
+      <form id="owner-login" hidden>
+        <h2>Sign in</h2>
+        <label for="owner-username">Username</label>
+        <input id="owner-username" autocomplete="username" maxlength="64" required>
+        <label for="owner-password">Password</label>
+        <input id="owner-password" type="password" autocomplete="current-password" maxlength="512" required>
+        <button type="submit">Sign in</button>
+      </form>
       <form id="connect">
         <label for="token">Skillstore access token</label>
         <input id="token" type="password" autocomplete="off" required>
         <button id="submit" type="submit" disabled>Connect</button>
       </form>
+      <div id="browser-session-choices" hidden>
+        <p>Continue as the owner, or reopen Skillstore from Manager.</p>
+        <button id="continue-owner" type="button">Continue owner session</button>
+      </div>
+      <details id="legacy-token-options" hidden><summary>Use an access token instead</summary></details>
       <noscript><p>JavaScript is required to manage the registry.</p></noscript>
     </section>
     <nav id="tabs" aria-label="Registry sections" hidden>

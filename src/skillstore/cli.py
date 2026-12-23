@@ -158,7 +158,9 @@ def parser():
             q.add_argument('--note', default='')
     tracked.add_parser("bootstrap-hermes", help="one-shot preview, confirm, or readback on stdin")
     q=s.add_parser("revoke"); q.add_argument("name")
-    q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
+    q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true"); q.add_argument("--browser-owner-dir")
+    q = s.add_parser("issue-owner-enrollment", help="prepare or renew local browser enrollment for one existing human grant")
+    q.add_argument("--browser-owner-dir",required=True); q.add_argument("--human-actor",required=True)
     q = s.add_parser("service", help="render or install a listener service definition")
     service = q.add_subparsers(dest="service_command", required=True)
     install_service = service.add_parser("install", help="write a new listener service definition without starting it")
@@ -290,7 +292,14 @@ def execute(a):
         from .mcp_http import serve
         return serve(store, a.port, skills=a.skills)
     from . import server
-    if c=="serve": server.serve(str(store.root),a.host,a.port,a.private_read); return None
+    if c=="serve": server.serve(str(store.root),a.host,a.port,a.private_read,a.browser_owner_dir); return None
+    if c=="issue-owner-enrollment":
+        from .owner_enrollment import issue
+        if not sys.stdout.isatty():
+            raise UsageError("Owner code issuance requires a local terminal")
+        code=issue(store,a.browser_owner_dir,a.human_actor)
+        print(f"One-time enrollment code (valid for 30 minutes): {code}")
+        return None
     if c=="token":
         # Never expose bearer tokens in stdout, shell history, or metadata.
         fd=os.open(a.token_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
