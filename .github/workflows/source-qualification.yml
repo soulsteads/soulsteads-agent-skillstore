@@ -143,6 +143,7 @@ jobs:
           "$python" -m playwright install --with-deps --only-shell chromium
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
+            -k 'not test_owner_and_manager_sessions_keep_explicit_tab_identity' \
             tests/test_manager_launch.py tests/test_management_browser.py \
             tests/test_agent_library.py tests/test_reviewer_workspace.py \
             tests/test_private_library_regressions.py tests/test_review_regressions.py
@@ -227,4 +228,4 @@ jobs:
           python="$RUNNER_TEMP/skillstore-owner-venv/bin/python"
           uv pip install --python "$python" -e . "pytest>=8" 'playwright==1.63.0'
           "$python" -m playwright install --with-deps --only-shell chromium
-          PYTHONPATH=src "$python" -m pytest -ra tests/test_owner_enrollment.py tests/test_owner_manager_browser.py
+          PYTHONPATH=src "$python" -m pytest -ra tests/test_owner_enrollment.py tests/test_manager_launch.py::test_owner_and_manager_sessions_keep_explicit_tab_identity
