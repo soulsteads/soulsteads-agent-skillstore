@@ -282,6 +282,55 @@ Reloading resumes a selected owner or manual access-token session if it is still
 valid. Reloading a Manager tab requires reopening from Manager; it does not
 switch to an owner or access-token identity.
 
+### Named browser Operator (stable Python only)
+
+To explicitly enroll a named Operator, use the same host-local setup above
+with a fresh private owner directory. Issue the code as the service owner:
+
+```sh
+soulsteads-skillstore --store /absolute/registry issue-owner-enrollment \
+  --browser-owner-dir "$owner_dir" --human-actor alice --operator
+```
+
+`alice` must already have exactly one active **human** token with
+`tracked_operator` and be on this registry's reviewer list. Use the exact actor
+ID as the username when redeeming the code: 1–64 lowercase ASCII letters,
+digits, `_` or `-`, beginning with a letter or digit. The command does not mint
+a token or edit policy. Renew a pending Operator code with the same flag and
+grant. It will not convert an ordinary enrollment or replace an account.
+
+After sign-in, **Operator · alice** identifies the selected browser session.
+Use **Agent skills** to select any agent's registry library, read its private
+revisions, save or restore revisions with the normal head check, or submit a
+specific revision for review. The revision history records the human as
+**Saved by**; approved publication is attributed to the named reviewer in the
+registry audit. The existing catalog, proposal and review controls apply.
+Operator sign-in does not override validation, version conflicts or review
+independence: under the default policy a separate reviewer must approve a
+revision the Operator saved or submitted, even when it belongs to another agent.
+
+The persisted binding and exact active token/grants are rechecked on use;
+revocation, rotation or a change to the bound permissions invalidates the
+session. Existing ordinary owner accounts, Manager and `/v1/rpc` keep their
+previous scopes (including any existing reviewer or tracked-operator grants),
+but do not acquire the named browser capability. MCP is unchanged.
+
+Only the named Operator can use **Administration → Registry reviewers** to
+manage reviewer actor IDs. The existing read-only Registry view and API keep
+showing the reviewer list to their previously authorized readers. Enter an
+actor ID, not a token or password. Adding an ID does not create an account or issue access credentials.
+You cannot remove your own reviewer access here. Changes apply to the list
+you saw; if it changed elsewhere, refresh before choosing again. Successful
+changes appear in the registry audit as `store.reviewers`, attributed to the
+named human. If an update cannot be confirmed, refresh the list and check the
+audit (subject `store`) before retrying: the list can change before the audit
+entry is confirmed.
+
+Token issuance/revocation, self/agent-review policy and browser enrollment
+remain host-local. The dashboard does not expose credential stores, shell or
+service controls, or an arbitrary registry administration command. Agent
+libraries here are registry data, not agent host filesystems.
+
 ## MCP
 
 For MCP, launch `soulsteads-skillstore --store PATH_OR_URL mcp --target SKILLS_DIRECTORY`

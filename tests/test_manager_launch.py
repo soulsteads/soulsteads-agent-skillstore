@@ -242,6 +242,7 @@ def test_manager_browser_opens_working_panes_without_the_key(registry, launch_pa
             page.goto(url + '/#manager-launch=' + ticket)
             api.expect(page.get_by_role('heading', name='browser-fixture')).to_be_visible()
             api.expect(page.get_by_role('button', name='Agent skills')).to_be_visible()
+            api.expect(page.locator('#browser-operator')).to_be_hidden()
             page.get_by_role('button', name='Skill review').click()
             api.expect(page.get_by_role('heading', name='browser-fixture 2.0.0')).to_be_visible()
             page.get_by_role('button', name='Open agent review').click()
@@ -295,6 +296,32 @@ def test_sigterm_removes_issuer_socket_while_registry_lock_is_held(registry, lau
             process.send_signal(signal.SIGTERM)
             assert process.wait(timeout=2) == 0
             assert not launch_path.exists()
+
+
+def test_manager_with_same_grants_cannot_use_named_reviewer_settings(registry, launch_path):
+    from skillstore.owner_enrollment import issue as issue_owner
+
+    key = add_token(registry.root, 'reviewer', tracked_operator=True)
+    directory = registry.root.parent / 'operator-enrollment'
+    directory.mkdir(mode=0o700)
+    issue_owner(registry, str(directory), 'reviewer', operator=True)
+    before = [(registry.root / name).read_bytes() for name in ('store.json', 'audit.jsonl')]
+    with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)},
+               extra_args=['--browser-owner-dir', str(directory)]) as (authority, _):
+        ticket = issue(authority, launch_path, key)
+        status, redeemed, _ = redeem(authority, ticket)
+        assert status == 204
+        cookie = redeemed['Set-Cookie'].split(';')[0]
+        selector = connect(authority, cookie, ticket)
+        assert browser_rpc(authority, cookie, selector, 'tracked_access') == (
+            200, {'ok': True, 'result': {'own': False, 'review': True, 'operate': True}})
+        assert browser_rpc(authority, cookie, selector, 'set_reviewers', add=['must-not-write'])[0] == 403
+        assert session_request(authority, 'reviewers', cookie, selector)[0] == 404
+        headers = {'Cookie': cookie, 'X-Skillstore-Session': selector,
+                   'Origin': 'http://' + authority, 'Content-Type': 'application/json'}
+        for body in ({}, {'action': 'add', 'reviewer': 'must-not-write', 'expected': '0' * 64}):
+            assert request(authority, '/login/owner/session/reviewers', body=json.dumps(body), headers=headers)[0] == 401
+    assert [(registry.root / name).read_bytes() for name in ('store.json', 'audit.jsonl')] == before
 
 
 def test_explicit_unsafe_configuration_never_serves(registry, launch_path):

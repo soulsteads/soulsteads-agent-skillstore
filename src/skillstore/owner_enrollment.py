@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
+from .agent_library import actor_id
 from .errors import SkillstoreError, UsageError
 from .manager_launch import (
     Access,
@@ -37,6 +38,7 @@ from .server import HTTP_STATUS, MAX_BODY, _hash, load_tokens
 PREFIX = "/login/owner/"
 ENROLL = PREFIX + "enroll"
 LOGIN = PREFIX + "login"
+REVIEWERS = PREFIX + "session/reviewers"
 SESSION_PATHS = {
     PREFIX + "session/connect": CONNECT_PATH,
     PREFIX + "session/rpc": RPC_PATH,
@@ -115,9 +117,14 @@ def _read(path):
         )
     ):
         raise ValueError("Invalid private owner record")
+    keys = set(record)
+    if "operator" in record:
+        if record["operator"] is not True or not _operator_access(access):
+            raise ValueError("Invalid private owner record")
+        keys.remove("operator")
     if record["mode"] == "pending":
         if (
-            set(record)
+            keys
             != {"version", "mode", "store_id", "access", "digest", "issued", "expires"}
             or not re.fullmatch(r"[a-f0-9]{64}", record["digest"])
             or type(record["issued"]) is not int
@@ -127,9 +134,10 @@ def _read(path):
             raise ValueError("Invalid private owner record")
     else:
         if (
-            set(record)
+            keys
             != {"version", "mode", "store_id", "access", "username", "salt", "verifier"}
             or not _username(record["username"])
+            or (record.get("operator") and record["username"] != access.actor)
             or not re.fullmatch(r"[a-f0-9]{32}", record["salt"])
             or not re.fullmatch(r"[a-f0-9]{64}", record["verifier"])
         ):
@@ -169,6 +177,10 @@ def _username(value):
     )
 
 
+def _operator_access(access):
+    return access.kind == "human" and access.tracked_operator and access.review and _username(access.actor)
+
+
 def _password(value):
     return (
         isinstance(value, str)
@@ -184,8 +196,19 @@ def _verifier(password, salt):
     ).hex()
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field")
+    return fields
+
+
+def _reviewer_snapshot(reviewers):
+    return {"reviewers": reviewers, "expected": _hash(json.dumps(reviewers, separators=(",", ":")))}
+
+
 class OwnerBrowser(RegistryBrowserSessions):
-    browser_paths = frozenset({ENROLL, LOGIN, *SESSION_PATHS})
+    browser_paths = frozenset({ENROLL, LOGIN, REVIEWERS, *SESSION_PATHS})
 
     def __init__(self, store, directory, authority):
         self.store, self.path, self.authority = store, _path(directory), authority
@@ -283,6 +306,7 @@ class OwnerBrowser(RegistryBrowserSessions):
                 at = int(time.time())
                 if (
                     state["mode"] != "pending"
+                    or (state.get("operator") and fields["username"] != access.actor)
                     or not isinstance(code, str)
                     or not SECRET.fullmatch(code)
                     or not state["issued"] <= at < state["expires"]
@@ -293,6 +317,8 @@ class OwnerBrowser(RegistryBrowserSessions):
                     )
                 salt = secrets.token_hex(16)
                 account = {k: state[k] for k in ("version", "store_id", "access")}
+                if state.get("operator"):
+                    account["operator"] = True
                 account.update(
                     mode="account",
                     username=fields["username"],
@@ -344,7 +370,7 @@ class OwnerBrowser(RegistryBrowserSessions):
                     ]
                 token, selector = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
                 self.sessions[_hash(token)] = BrowserSession(
-                    at + SESSION_TTL, access, selector
+                    at + SESSION_TTL, access, selector, operator=state.get("operator", False)
                 )
             return (
                 200,
@@ -377,7 +403,7 @@ class OwnerBrowser(RegistryBrowserSessions):
                     path, read_body(request, "application/json", 4096), request
                 )
             else:
-                operation = SESSION_PATHS[path]
+                operation = SESSION_PATHS.get(path, path)
                 digest = self.cookie_digest(headers)
                 if digest is None:
                     raise signed_out()
@@ -390,13 +416,14 @@ class OwnerBrowser(RegistryBrowserSessions):
                 data = read_body(
                     request,
                     "application/json",
-                    MAX_BODY if operation == RPC_PATH else 2,
+                    MAX_BODY if operation == RPC_PATH else 1024 if operation == REVIEWERS else 2,
                 )
-                if operation != RPC_PATH and data != b"{}":
+                if operation == REVIEWERS:
+                    status, payload = self.reviewer_settings(digest, selector, data)
+                elif operation != RPC_PATH and data != b"{}":
                     raise BrowserRejection(400, "Expected an empty JSON object.")
-                status, payload = self.browser_operation(
-                    operation, digest, selector, data
-                )
+                else:
+                    status, payload = self.browser_operation(operation, digest, selector, data)
         except BrowserRejection as exc:
             status, payload = exc.status, {"ok": False, "message": exc.message}
         except SkillstoreError as exc:
@@ -413,8 +440,66 @@ class OwnerBrowser(RegistryBrowserSessions):
             )
         request._send(status, payload, headers=extra)
 
+    def reviewer_settings(self, digest, selector, data):
+        with self.store._lock():
+            entry = self.browser_session(digest, selector)
+            if not entry.operator or not _operator_access(entry.access):
+                raise BrowserRejection(403, "Registry reviewer settings require a named Operator session.")
+            try:
+                fields = json.loads(data, object_pairs_hook=_unique_fields)
+            except (ValueError, RecursionError):
+                raise BrowserRejection(400, "Invalid reviewer settings request.") from None
+            if not isinstance(fields, dict):
+                raise BrowserRejection(400, "Invalid reviewer settings request.")
+            reviewers = self.store.config()["policy"]["reviewers"]
+            if not isinstance(reviewers, list) or any(not isinstance(name, str) for name in reviewers):
+                raise BrowserRejection(503, "Registry reviewer settings are unavailable.")
+            snapshot = _reviewer_snapshot(reviewers)
+            if not fields:
+                return 200, snapshot
 
-def issue(store, directory, actor):
+            action, expected = fields.get("action"), fields.get("expected")
+            if not isinstance(expected, str) or not re.fullmatch(r"[a-f0-9]{64}", expected):
+                raise BrowserRejection(400, "Invalid reviewer settings snapshot.")
+            if action == "add" and set(fields) == {"action", "expected", "reviewer"}:
+                name = actor_id(fields["reviewer"])
+            elif action == "remove" and set(fields) == {"action", "expected", "index"}:
+                index = fields["index"]
+                if type(index) is not int or index < 0:
+                    raise BrowserRejection(400, "Invalid reviewer selection.")
+            else:
+                raise BrowserRejection(400, "Invalid reviewer settings request.")
+            if expected != snapshot["expected"]:
+                raise BrowserRejection(409, "Reviewer settings changed. Refresh the list before trying again.")
+            if action == "add":
+                if name in reviewers:
+                    raise BrowserRejection(409, "That actor is already a reviewer.")
+                change = {"add": [name]}
+            else:
+                # Bind removal to the exact shown list; legacy names need not
+                # satisfy the current actor ID format for adding a reviewer.
+                if index >= len(reviewers):
+                    raise BrowserRejection(400, "Invalid reviewer selection.")
+                name = reviewers[index]
+                if name == entry.access.actor:
+                    raise BrowserRejection(403, "You cannot remove your own reviewer access here.")
+                change = {"remove": [name]}
+            try:
+                # This is the existing re-entrant writer, on this same store
+                # and thread. No other writer using the registry lock can
+                # change the bound grant or the list between check and update.
+                policy = self.store.set_reviewers(entry.access.native_actor(), **change)
+            except Exception:
+                # Config is published before audit, and either rename can be
+                # visible before its final sync succeeds. Never replay or roll
+                # back here, or expose exception text from local storage.
+                return 500, {"ok": False, "error": "reviewer_update_uncertain",
+                             "message": "Reviewer settings may have changed without confirmed audit. "
+                                        "Check the reviewer list and registry audit (subject: store) before retrying."}
+            return 200, _reviewer_snapshot(policy["reviewers"])
+
+
+def issue(store, directory, actor, *, operator=False):
     """Explicit host-local issuance; select one current human grant, never guess among keys."""
     path = _path(directory)
     scope = RegistryBrowserSessions()
@@ -430,15 +515,21 @@ def issue(store, directory, actor):
                 "Select an existing human actor with exactly one current registry token"
             )
         access = matches[0]
+        if operator and not _operator_access(access):
+            raise UsageError(
+                "Operator enrollment requires a username-compatible human actor with both "
+                "tracked_operator and reviewer grants"
+            )
         prior = _read(path)
         store_id = store.config()["store_id"]
         if prior is not None and (
             prior["mode"] != "pending"
             or prior["store_id"] != store_id
             or prior["access"] != _owner_grant(access)
+            or prior.get("operator", False) != operator
         ):
             raise UsageError(
-                "An owner account already exists or enrollment belongs to another grant"
+                "An owner account already exists or enrollment belongs to another grant or capability"
             )
         code = secrets.token_urlsafe(32)
         issued = int(time.time())
@@ -453,6 +544,7 @@ def issue(store, directory, actor):
                 "digest": _hash(code),
                 "issued": issued,
                 "expires": issued + CODE_TTL,
+                **({"operator": True} if operator else {}),
             },
         )
         return code

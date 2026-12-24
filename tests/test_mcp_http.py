@@ -341,9 +341,14 @@ def test_skills_unsupported_when_opt_in_is_absent(http):
     assert status == 404 and message['error']['code'] == -32601
 
 
-def test_stateless_handshake_and_reviewed_only_catalog(http, registry):
+@pytest.mark.parametrize('actor', ['agent', 'legacy-operator'])
+def test_stateless_handshake_and_reviewed_only_catalog(http, registry, actor):
     port, token = http
+    if actor == 'legacy-operator':
+        token = add_token(registry.root, 'reviewer', tracked_operator=True)
     audit = registry.audit()
+    config_bytes = (registry.root / 'store.json').read_bytes()
+    audit_bytes = (registry.root / 'audit.jsonl').read_bytes()
     for version in ['2025-03-26', '2025-06-18', '2025-11-25', 'future']:
         status, headers, msg = request(port, token, rpc('initialize', {'protocolVersion': version}))
         assert status == 200 and headers['Content-Type'] == 'application/json'
@@ -369,10 +374,17 @@ def test_stateless_handshake_and_reviewed_only_catalog(http, registry):
     pending = call('inspect', name='example', version='1.1.0')
     assert pending == call('inspect', name='draft') == call('inspect', name='missing')
     assert pending['isError'] and 'draft' not in pending['content'][0]['text']
-    for name in ['tracking_list', 'backup_hermes', 'install', 'submit', 'review', 'status']:
+    for name in ['tracking_list', 'backup_hermes', 'install', 'submit', 'review', 'status', 'tracked_save', 'tracked_access']:
         assert call(name)['isError']
+    assert call('set_reviewers', add=['must-not-write'])['isError']
+    assert call('reviewers')['isError']
+    assert request(port, token, {'action': 'add', 'reviewer': 'must-not-write', 'expected': '0' * 64},
+                   path='/login/owner/session/reviewers')[0] == 404
     assert call('search', include_unreviewed='true')['isError']
+    assert (registry.root / 'store.json').read_bytes() == config_bytes
+    assert (registry.root / 'audit.jsonl').read_bytes() == audit_bytes
     assert registry.audit() == audit
+    assert not (registry.root / 'agent-library').exists()
     registry.withdraw('example', '1.0.0', make_actor('reviewer'), 'Withdraw the fixture')
     assert call('inspect', name='example', version='1.0.0') == pending
 

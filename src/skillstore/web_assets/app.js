@@ -154,6 +154,15 @@ function browserSessionRequest(action, active, payload = {}) {
     headers, body: JSON.stringify(payload), signal: active.controller.signal,
   });
 }
+function endedBrowserSession(active) {
+  const message = active.sessionMode === 'owner' ? 'Owner session ended. Sign in again.' : 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
+  if (session === active) {
+    reset();
+    $('status').textContent = message;
+    if (active.sessionMode === 'owner') $('owner-username').focus(); else focusToken();
+  }
+  return new RegistryRejection(message);
+}
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
   const res = active.tokenSelector ? await tokenSessionRequest('rpc', active.tokenSelector, {
@@ -175,15 +184,7 @@ async function rpc(active, method, params = {}) {
     }
     throw new RegistryRejection(message);
   }
-  if (active.selector && res.status === 401) {
-    const message = active.sessionMode === 'owner' ? 'Owner session ended. Sign in again.' : 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
-    if (session === active) {
-      reset();
-      $('status').textContent = message;
-      if (active.sessionMode === 'owner') $('owner-username').focus(); else focusToken();
-    }
-    throw new RegistryRejection(message);
-  }
+  if (active.selector && res.status === 401) throw endedBrowserSession(active);
   if (res.status === 401 || res.status === 403) throw new RegistryRejection('Access denied. Check your token and role.');
   const data = await res.json();
   if (!res.ok || !data.ok) {
@@ -207,6 +208,8 @@ function reset() {
   $('submit').disabled = false;
   $('connect-panel').hidden = false;
   $('tabs').hidden = $('disconnect').hidden = true;
+  $('browser-operator').hidden = true;
+  $('browser-operator').textContent = '';
   $('disconnect').textContent = 'Disconnect';
   ownerForms();
 }
@@ -321,6 +324,11 @@ async function connect(token, sessionMode = 'manager', initialSelector, interact
     const moveFocus = focusInConnect();
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
+    if (active.selector && active.sessionMode === 'owner' && typeof active.tracked.browser_operator === 'string') {
+      active.browserOperator = active.tracked.browser_operator;
+      $('browser-operator').textContent = `Operator · ${active.browserOperator}`;
+      $('browser-operator').hidden = false;
+    }
     $('disconnect').textContent = active.sessionMode === 'owner' && active.selector ? 'Sign out' : 'Disconnect';
     if (moveFocus) tabs.find(tab => tab.dataset.section === 'catalog').focus();
     await navigate('catalog');
@@ -487,7 +495,8 @@ async function navigate(next, {focusProposal} = {}) {
     try { const data = await rpc(active, 'audit', { limit: 50 }); if (current()) view.append(pre(data)); }
     catch (error) { if (current()) status.textContent = error.message; }
   } else {
-    view.append(pre(active.info), el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.'));
+    const help = el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.');
+    view.append(help);
     const output = el('div');
     view.append(button('Verify registry', async (e) => {
       const control = e.currentTarget;
@@ -496,6 +505,24 @@ async function navigate(next, {focusProposal} = {}) {
       catch (error) { if (current()) output.replaceChildren(el('p', error.message)); }
       finally { control.disabled = false; }
     }), output);
+    if (!active.browserOperator) {
+      help.before(pre(active.info));
+      return;
+    }
+    status.textContent = 'Loading registry information…';
+    try {
+      const pending = active.reviewerSettings?.pending;
+      if (pending) await pending;
+      if (!current()) return;
+      const info = await rpc(active, 'info');
+      if (!current()) return;
+      help.before(pre(info));
+      status.textContent = '';
+    } catch {
+      if (!current()) return;
+      status.textContent = 'Registry information unavailable. Select Registry to try again.';
+      status.dataset.tone = 'error';
+    }
   }
 }
 
@@ -560,6 +587,104 @@ function queueSection(title, empty, items, render) {
     section.append(list);
   }
   return section;
+}
+
+async function reviewerSettingsRequest(active, payload) {
+  const response = await browserSessionRequest('reviewers', active, payload);
+  if (response.status === 401) throw endedBrowserSession(active);
+  if (response.status === 409) throw new RegistryRejection('Reviewer list changed or the actor is already a reviewer. Refresh the list.');
+  if (response.status === 403) throw new RegistryRejection('Reviewer settings request was denied.');
+  if (response.status === 400) throw new RegistryRejection('Invalid reviewer settings request. Check the actor ID or refresh the list.');
+  if (!response.ok) throw new Error('Reviewer settings request not confirmed.');
+  const snapshot = await response.json();
+  if (!Array.isArray(snapshot?.reviewers) || snapshot.reviewers.some(name => typeof name !== 'string') ||
+      !snapshot.reviewers.includes(active.browserOperator) ||
+      typeof snapshot.expected !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.expected)) {
+    throw new Error('Reviewer list not confirmed.');
+  }
+  return snapshot;
+}
+
+function reviewerSettings(active, current) {
+  const state = active.reviewerSettings ??= { draft: '', notice: '', readStatus: '' };
+  const panel = el('section', null, 'panel admin-operation');
+  panel.setAttribute('aria-labelledby', 'registry-reviewers-heading');
+  const heading = el('h3', 'Registry reviewers');
+  heading.id = 'registry-reviewers-heading';
+  const list = el('ul');
+  const form = el('form', null, 'admin-audit-form');
+  const actor = field(form, 'Reviewer actor ID', 'text', true);
+  actor.pattern = '[a-zA-Z0-9][a-zA-Z0-9_.:@\\-]{0,127}';
+  actor.autocomplete = 'off';
+  actor.value = state.draft;
+  actor.addEventListener('input', () => { state.draft = actor.value; });
+  const add = el('button', 'Add reviewer', 'secondary');
+  form.append(add);
+  form.addEventListener('submit', event => { event.preventDefault(); run({ action: 'add', reviewer: actor.value }); });
+  const refresh = button('Refresh reviewer list', () => run(), 'secondary');
+  const readStatus = el('p', null, 'admin-read-status');
+  const notice = el('p', null, 'admin-read-status');
+  for (const status of [readStatus, notice]) status.setAttribute('role', 'status');
+  panel.append(heading, el('p', 'Add or remove reviewer actor IDs. This does not create accounts or change independent-review rules.'),
+    list, form, refresh, readStatus, notice);
+
+  function render() {
+    if (!current()) return;
+    const enabled = !state.pending && !!state.snapshot;
+    refresh.disabled = !!state.pending;
+    add.disabled = actor.disabled = !enabled;
+    actor.value = state.draft;
+    list.replaceChildren(...(state.snapshot?.reviewers ?? []).map((name, index) => {
+      const row = el('li');
+      row.append(el('span', name));
+      if (name === active.browserOperator) row.append(el('span', ' (you)'));
+      else {
+        const remove = button('Remove', () => run({ action: 'remove', index }), 'secondary');
+        remove.setAttribute('aria-label', `Remove ${name}`);
+        remove.disabled = !enabled;
+        row.append(' ', remove);
+      }
+      return row;
+    }));
+    readStatus.textContent = state.readStatus;
+    notice.textContent = state.notice;
+  }
+
+  function run(change) {
+    if (!current() || state.pending || (change && !state.snapshot)) return;
+    const payload = change ? { ...change, expected: state.snapshot.expected } : {};
+    if (change) state.notice = 'Updating registry reviewers…';
+    else {
+      state.snapshot = undefined;
+      state.readStatus = 'Loading registry reviewers…';
+    }
+    state.pending = (async () => {
+      try {
+        state.snapshot = await reviewerSettingsRequest(active, payload);
+        state.readStatus = '';
+        if (change) {
+          if (change.action === 'add') state.draft = '';
+          state.notice = 'Registry reviewers updated.';
+        }
+      } catch (error) {
+        state.snapshot = undefined;
+        if (change) {
+          state.notice = error instanceof RegistryRejection ? error.message :
+            'Reviewer settings may have changed. Refresh the reviewer list and check the registry audit (subject: store) before retrying.';
+        } else state.readStatus = 'Reviewer list unavailable. Refresh the list to try again.';
+      } finally {
+        state.pending = undefined;
+        render();
+      }
+    })();
+    render();
+  }
+
+  if (state.pending) {
+    render();
+    state.pending.then(render);
+  } else run();
+  return panel;
 }
 
 async function reviewerAdministration(view, status, active, current) {
@@ -636,7 +761,9 @@ async function reviewerAdministration(view, status, active, current) {
   const summary = el('section', null, 'review-summary');
   summary.setAttribute('aria-label', 'Pending review summary');
   const queue = el('div', null, 'review-queues');
-  view.append(introduction, operations, form, summary, queue);
+  view.append(introduction, operations);
+  if (active.browserOperator) view.append(reviewerSettings(active, current));
+  view.append(form, summary, queue);
   let source = { releases: [], proposals: [], submissions: [] };
   let loaded = false;
   let submissionCursor;
