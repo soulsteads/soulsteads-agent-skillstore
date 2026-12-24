@@ -58,8 +58,8 @@ def launch_env(config):
 
 
 @contextmanager
-def serve(registry, config, *, private=True):
-    with subprocess.Popen(command(registry, private=private), env=launch_env(config),
+def serve(registry, config, *, private=True, extra_args=()):
+    with subprocess.Popen(command(registry, private=private) + list(extra_args), env=launch_env(config),
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as process:
         try:
             assert process.stderr is not None
@@ -496,3 +496,123 @@ def test_tracked_session_rechecks_key_after_waiting_for_sqlite(registry, launch_
     finally:
         db.close()
     assert library.tracked_history('fixture') == [initial]
+
+
+def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_path):
+    api = pytest.importorskip("playwright.sync_api")
+    from skillstore.owner_enrollment import issue as issue_owner
+
+    key = add_token(registry.root, "reviewer", tracked_operator=True)
+    person_key = add_token(registry.root, "person")
+    private = registry.root.parent / "owner-browser"
+    private.mkdir(mode=0o700)
+    code = issue_owner(registry, str(private), "person")
+    password = "Synthetic owner account password"
+    with (
+        manager_page() as manager,
+        serve(
+            registry,
+            {ORIGIN: manager, SOCKET: str(launch_path)},
+            extra_args=["--browser-owner-dir", str(private)],
+        ) as (authority, _),
+        api.sync_playwright() as pw,
+    ):
+        url = "http://" + authority
+        browser = pw.chromium.launch(
+            executable_path=os.getenv("SKILLSTORE_TEST_CHROMIUM"), chromium_sandbox=True
+        )
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+
+            def manager_launch(tab):
+                tab.goto(manager)
+                ticket = issue(authority, launch_path, key)
+                assert (
+                    tab.evaluate(
+                        """async ([target, ticket]) => (await fetch(target, {
+                    method:'POST', credentials:'include', body:new URLSearchParams({ticket}),
+                    cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'})).status""",
+                        [url + REDEEM, ticket],
+                    )
+                    == 204
+                )
+                tab.goto(url + "/#manager-launch=" + ticket)
+
+            manager_launch(page)
+            assert not page.evaluate("location.hash")
+            api.expect(
+                page.get_by_role("button", name="Administration")
+            ).to_be_visible()
+            page.get_by_role("button", name="Disconnect", exact=True).click()
+            enrollment = page.locator("#owner-enrollment")
+            api.expect(enrollment).to_be_visible()
+            enrollment.get_by_label("One-time enrollment code").fill(code)
+            enrollment.get_by_label("Username").fill("person")
+            enrollment.get_by_label("Password").fill(password)
+            enrollment.get_by_role("button", name="Create account").click()
+            login = page.locator("#owner-login")
+            api.expect(login).to_be_visible()
+            login.get_by_label("Username").fill("person")
+            login.get_by_label("Password").fill(password)
+            login.get_by_role("button", name="Sign in").click()
+            api.expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Administration")).to_be_hidden()
+
+            # A different Manager actor becomes available in the same browser.
+            other = context.new_page()
+            manager_launch(other)
+            api.expect(other.get_by_role("button", name="Administration")).to_be_visible()
+            other.reload()
+            api.expect(other.get_by_text("Reopen Skillstore from Manager to connect again.")).to_be_visible()
+            api.expect(other.get_by_role("button", name="Global catalog")).to_be_hidden()
+            other.close()
+            page.reload()
+            api.expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Administration")).to_be_hidden()
+
+            fresh = context.new_page()
+            fresh.goto(url)
+            api.expect(
+                fresh.get_by_text(
+                    "Continue as the owner, or reopen Skillstore from Manager.",
+                    exact=True,
+                )
+            ).to_be_visible()
+            api.expect(
+                fresh.get_by_role("button", name="Global catalog")
+            ).to_be_hidden()
+            manager_launch(fresh)
+            api.expect(
+                fresh.get_by_role("button", name="Administration")
+            ).to_be_visible()
+            fresh.close()
+
+            # Explicit owner logout must not silently restore the other actor.
+            with page.expect_response(url + '/login/owner/session/logout') as logout:
+                page.get_by_role("button", name="Sign out").click()
+            assert logout.value.status == 204
+            api.expect(login).to_be_visible()
+            reconnects = []
+            page.on('request', lambda req: reconnects.append(req.url)
+                    if req.url.endswith('/session/connect') else None)
+            page.reload()
+            api.expect(login).to_be_visible()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_hidden()
+            assert not reconnects
+            # The merged access-token refresh stays independent of both paths.
+            page.get_by_text("Use an access token instead", exact=True).click()
+            page.get_by_label("Skillstore access token").fill(person_key)
+            page.get_by_role("button", name="Connect", exact=True).click()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_visible()
+            page.reload()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Administration")).to_be_hidden()
+            api.expect(page.get_by_role("button", name="Sign out")).to_be_hidden()
+            manager_launch(page)
+            api.expect(page.get_by_role("button", name="Administration")).to_be_visible()
+            page.reload()
+            api.expect(page.get_by_text("Reopen Skillstore from Manager to connect again.")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_hidden()
+        finally:
+            browser.close()

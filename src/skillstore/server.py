@@ -287,8 +287,15 @@ class Handler(BaseHTTPRequestHandler):
             filename, content_type = asset
             body = (web.ROOT / filename).read_bytes()
             launch = getattr(self.server, 'manager_launch', None)
-            if self.path == '/' and launch is not None and launch.advertised(self):
-                body = body.replace(b'<body>', b'<body data-manager-session>', 1)
+            if self.path == '/':
+                flags = []
+                if launch is not None and launch.advertised(self):
+                    flags.append('data-manager-session')
+                owner = getattr(self.server,'owner_browser',None)
+                if owner is not None and (mode := owner.advertised(self)) in ('pending','account'):
+                    flags.append('data-owner-' + mode)
+                if flags:
+                    body = body.replace(b'<body>', ('<body ' + ' '.join(flags) + '>').encode('ascii'), 1)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -304,6 +311,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not_found", "message": "use POST /v1/rpc"})
 
     def do_POST(self):
+        owner = getattr(self.server,'owner_browser',None)
+        if owner is not None and self.path in owner.browser_paths:
+            owner.browser_post(self)
+            return
         launch = getattr(self.server, 'manager_launch', None)
         if launch is not None and self.path in launch.browser_paths:
             launch.browser_post(self)
@@ -348,11 +359,16 @@ def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require
     return ThreadingHTTPServer((host, port), handler)
 
 
-def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False) -> None:
+def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False, owner_directory: str | None = None) -> None:
     from . import manager_launch
 
     config = manager_launch.configuration(host, port)
+    if owner_directory is not None and (host != "127.0.0.1" or not require_token_for_read):
+        raise UsageError("Browser owner enrollment requires the private numeric loopback listener")
     with make_server(store_root, host, port, require_token_for_read) as httpd:
+        if owner_directory is not None:
+            from .owner_enrollment import OwnerBrowser
+            httpd.owner_browser = OwnerBrowser(httpd.RequestHandlerClass.store, owner_directory, f"127.0.0.1:{httpd.server_address[1]}")
         launch = previous_sigterm = None
         try:
             if config is not None:

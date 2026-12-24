@@ -374,3 +374,9 @@ pre {
   .tracked-submit { padding-inline-start: min(.8rem, 3cqi); }
   .tracked-submit button { max-inline-size: 100%; }
 }
+
+#owner-enrollment, #owner-login { display:grid; gap:.5rem; }
+#owner-enrollment button, #owner-login button { width:100%; margin-top:.3rem; }
+#legacy-token-options { border-top:1px solid var(--border); margin-top:1rem; padding-top:.8rem; }
+#legacy-token-options summary, #owner-enrollment summary { cursor:pointer; font-weight:650; }
+#legacy-token-options form { margin-top:.7rem; }
