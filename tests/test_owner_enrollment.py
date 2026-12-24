@@ -282,7 +282,13 @@ def test_real_owner_browser_enrollment():
                         expect(
                             page.get_by_role("button", name="Sign out")
                         ).to_be_visible()
-                        page.get_by_role("button", name="Sign out").click()
+                        with page.expect_response(origin + '/login/owner/session/logout') as logout:
+                            page.get_by_role("button", name="Sign out").click()
+                        assert logout.value.status == 204
+                        expect(login).to_be_visible()
+                        reconnects = []
+                        page.on('request', lambda req: reconnects.append(req.url)
+                                if req.url.endswith('/session/connect') else None)
                         page.reload()
                         expect(login).to_be_visible()
                         hide_owner_capability[0] = True
@@ -294,6 +300,7 @@ def test_real_owner_browser_enrollment():
                             page.get_by_role("heading", name="Connect to your registry")
                         ).to_be_visible()
                         assert not manager_rpc
+                        assert not reconnects
         finally:
             stop(process)
     print(

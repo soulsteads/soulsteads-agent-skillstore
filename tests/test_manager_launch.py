@@ -589,10 +589,17 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
             fresh.close()
 
             # Explicit owner logout must not silently restore the other actor.
-            page.get_by_role("button", name="Sign out").click()
+            with page.expect_response(url + '/login/owner/session/logout') as logout:
+                page.get_by_role("button", name="Sign out").click()
+            assert logout.value.status == 204
+            api.expect(login).to_be_visible()
+            reconnects = []
+            page.on('request', lambda req: reconnects.append(req.url)
+                    if req.url.endswith('/session/connect') else None)
             page.reload()
             api.expect(login).to_be_visible()
             api.expect(page.get_by_role("button", name="Global catalog")).to_be_hidden()
+            assert not reconnects
             # The merged access-token refresh stays independent of both paths.
             page.get_by_text("Use an access token instead", exact=True).click()
             page.get_by_label("Skillstore access token").fill(person_key)
