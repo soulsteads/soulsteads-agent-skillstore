@@ -173,10 +173,10 @@ The server enforces the same permissions as the CLI. Submission does not confer
 review rights. Each review decision requires explicit confirmation, and the
 server checks reviewer permission again when it receives the decision. Use the
 trusted registry host for access tokens, reviewer policy, and backups. Manage
-local installations with the CLI or MCP, not the registry browser. With the Python
-service over HTTPS or on localhost, the dashboard reconnects after a refresh in
-the same tab. It uses a separate HttpOnly cookie for up to eight hours, not a
-saved access token. Select **Disconnect** to end the browser session and clear
+local installations with the CLI or MCP, not the registry browser. When you
+connect manually with an access token, the Python dashboard on HTTPS or localhost
+reconnects after a refresh in the same tab. It uses a separate HttpOnly cookie
+for up to eight hours, not a saved access token. Select **Disconnect** to end the browser session and clear
 the displayed data. Restarting the service or revoking the access token also ends
 the session. The Rust preview still keeps its bearer connection in memory only.
 

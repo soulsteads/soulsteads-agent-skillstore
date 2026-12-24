@@ -1703,8 +1703,8 @@ reset();
 if (location.hash.startsWith('#manager-launch=')) {
   const ticket = location.hash.slice('#manager-launch='.length);
   history.replaceState(history.state, '', location.pathname + location.search);
+  savedTokenSelector(null);
   if (document.body.hasAttribute('data-manager-session') && /^[A-Za-z0-9_-]{43}$/.test(ticket)) {
-    savedTokenSelector(null);
     connect(undefined, ticket);
   }
 } else restoreTokenSession();
