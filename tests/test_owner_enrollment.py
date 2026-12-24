@@ -231,9 +231,16 @@ def test_real_owner_browser_enrollment():
                             manager_rpc.append(route.request.url)
                             route.fulfill(status=401, json={"ok": False})
 
-                        page.evaluate(
-                            "sessionStorage.removeItem('skillstore-browser-session-mode')"
-                        )
+                        # A new navigation must choose the owner even when Manager
+                        # is not advertised and the browser has an owner cookie.
+                        fresh = context.new_page()
+                        fresh.goto(origin)
+                        expect(fresh.locator("#owner-login")).to_be_visible()
+                        expect(fresh.get_by_role("button", name="Global catalog")).to_be_hidden()
+                        fresh.get_by_role("button", name="Continue owner session").click()
+                        expect(fresh.get_by_role("button", name="Sign out")).to_be_visible()
+                        fresh.close()
+                        page.evaluate("history.replaceState(null, '')")
                         page.route(origin + "/", dashboard_with_manager)
                         page.route(
                             origin + "/login/manager/session/connect", reject_unselected_manager_rpc

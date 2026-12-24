@@ -276,11 +276,11 @@ manual token login remains available as a separate option.
 This is an explicit stable Python loopback setup; it is not enabled by the
 default installer. Rust beta and remote registry connections retain their
 existing token connection flow; Manager launch tickets and machine/MCP bearer
-credentials remain separate. With both browser modes configured, a new tab can
-explicitly continue the owner session or be opened from Manager with a fresh
-launch ticket. Reloading resumes a selected owner or manual access-token session
-if it is still valid. Reloading a Manager tab requires reopening from Manager;
-it does not switch to an owner or access-token identity.
+credentials remain separate. In a new tab, explicitly continue the owner session,
+enter an access token, or open Skillstore from Manager with a fresh launch ticket.
+Reloading resumes a selected owner or manual access-token session if it is still
+valid. Reloading a Manager tab requires reopening from Manager; it does not
+switch to an owner or access-token identity.
 
 ## MCP
 
