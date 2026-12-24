@@ -113,39 +113,74 @@ function revealPackageError(input, feedback, focused) {
 function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
-const browserSessionKey = 'skillstore-session-selector';
-function savedSelector(value) {
+const tokenSessionKey = 'skillstore-session-selector';
+function savedTokenSelector(value) {
   try {
-    if (value === undefined) return sessionStorage.getItem(browserSessionKey);
-    if (value === null) sessionStorage.removeItem(browserSessionKey);
-    else sessionStorage.setItem(browserSessionKey, value);
+    if (value === undefined) return sessionStorage.getItem(tokenSessionKey);
+    if (value === null) sessionStorage.removeItem(tokenSessionKey);
+    else sessionStorage.setItem(tokenSessionKey, value);
   } catch { /* Browser storage can be disabled. */ }
 }
-function browserRequest(action, selector, options = {}) {
+function tokenSessionRequest(action, selector, options = {}) {
   const { headers, ...rest } = options;
   return fetch(`/v1/browser/${action}`, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...rest,
     headers: { 'X-Skillstore-Session': selector, ...headers },
   });
 }
+async function startTokenSession(active, token) {
+  if (!window.isSecureContext) return;
+  const res = await tokenSessionRequest('session', 'connect', {
+    headers: { Authorization: `Bearer ${token}` }, signal: active.controller.signal,
+  });
+  // The native preview still offers bearer-only connections.
+  if (res.status === 404) return;
+  if (!res.ok) throw new Error(res.status === 403
+    ? 'Access denied. Check your token and role.' : `Could not connect (${res.status}).`);
+  const {selector} = await res.json();
+  if (typeof selector !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(selector)) {
+    throw new Error('Invalid browser session response.');
+  }
+  if (session !== active) return;
+  active.tokenSelector = selector;
+  active.token = undefined;
+  savedTokenSelector(selector);
+}
+function managerRequest(action, active, payload = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (active.selector) headers['X-Skillstore-Session'] = active.selector;
+  return fetch(`/login/manager/session/${action}`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    headers, body: JSON.stringify(payload), signal: active.controller.signal,
+  });
+}
 async function rpc(active, method, params = {}) {
   if (session !== active) throw new Error('Disconnected.');
-  const options = {
+  const res = active.tokenSelector ? await tokenSessionRequest('rpc', active.tokenSelector, {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ method, params }), signal: active.controller.signal,
-  };
-  const res = active.selector ? await browserRequest('rpc', active.selector, options) : await fetch('/v1/rpc', {
-    ...options, method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
-    headers: { ...options.headers, Authorization: `Bearer ${active.token}` },
+  }) : active.selector ? await managerRequest('rpc', active, { method, params }) : await fetch('/v1/rpc', {
+    method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${active.token}` },
+    body: JSON.stringify({ method, params }), signal: active.controller.signal,
   });
-  if (active.selector && res.status === 401) {
-    const message = active.opening
+  if (active.tokenSelector && res.status === 401) {
+    const message = active.tokenOpening
       ? 'Could not start the browser session. Check that cookies are allowed, then connect again.'
       : 'Session ended. Connect again.';
     if (session === active) {
-      savedSelector(null);
+      savedTokenSelector(null);
       reset();
       $('status').textContent = message;
+    }
+    throw new RegistryRejection(message);
+  }
+  if (active.selector && res.status === 401) {
+    const message = 'Manager session ended. Reopen Skillstore from Manager or enter an access token.';
+    if (session === active) {
+      reset();
+      $('status').textContent = message;
+      $('token').focus();
     }
     throw new RegistryRejection(message);
   }
@@ -173,11 +208,22 @@ function reset() {
   $('connect-panel').hidden = false;
   $('tabs').hidden = $('disconnect').hidden = true;
 }
-async function connect({token, selector}) {
+$('connect').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const token = $('token').value.trim();
+  if (!token || session) return;
+  if (!/^[\x21-\x7e]+$/.test(token)) {
+    $('status').textContent = 'Enter a valid access token.';
+    $('token').focus();
+    return;
+  }
+  await connect(token);
+});
+async function connect(token, launchTicket, tokenSelector) {
   if (session) return;
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
-  const active = { token, selector, opening: Boolean(token), controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
+  const active = { token, tokenSelector, tokenOpening: Boolean(token), controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
     proposalFilters: { query: '', openOnly: true },
     uncertainUploads: new Map(), reconciledUploads: new Map(), updateUploadForm: {} };
   session = active;
@@ -185,26 +231,22 @@ async function connect({token, selector}) {
   $('submit').disabled = true;
   $('status').textContent = 'Connecting…';
   try {
-    if (token && window.isSecureContext) {
-      const response = await browserRequest('session', 'connect', {
-        headers: { Authorization: `Bearer ${token}` }, signal: active.controller.signal,
-      });
-      // The native preview still offers bearer-only connections.
-      if (response.status !== 404) {
-        if (!response.ok) throw new Error(response.status === 403
-          ? 'Access denied. Check your token and role.' : `Could not connect (${response.status}).`);
-        const {selector: issued} = await response.json();
-        if (!/^[A-Za-z0-9_-]{32}$/.test(issued)) throw new Error('Invalid browser session response.');
-        if (session !== active) return;
-        active.selector = issued;
-        active.token = undefined;
-        savedSelector(issued);
+    if (token !== undefined) await startTokenSession(active, token);
+    if (token === undefined && !tokenSelector) {
+      const res = await managerRequest('connect', active, { ticket: launchTicket });
+      if (session !== active) return;
+      if (res.status === 401) throw new Error('Manager launch ended. Reopen Skillstore from Manager or enter an access token.');
+      if (!res.ok) throw new Error('Manager session unavailable. Enter an access token to connect manually.');
+      const { session: selector } = await res.json();
+      if (typeof selector !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(selector)) {
+        throw new Error('Manager session unavailable. Enter an access token to connect manually.');
       }
+      active.selector = selector;
     }
     active.info = await rpc(active, 'info');
     active.tracked = await rpc(active, 'tracked_access');
     if (session !== active) return;
-    active.opening = false;
+    active.tokenOpening = false;
     document.querySelector('[data-section="administration"]').hidden = !active.tracked.review;
     document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
     document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
@@ -222,33 +264,37 @@ async function connect({token, selector}) {
     }
   }
 }
-$('connect').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const token = $('token').value.trim();
-  if (!token || session) return;
-  if (!/^[\x21-\x7e]+$/.test(token)) {
-    $('status').textContent = 'Enter a valid access token.';
-    $('token').focus();
-    return;
-  }
-  void connect({token});
-});
 $('disconnect').addEventListener('click', async () => {
-  const selector = session?.selector;
-  savedSelector(null);
-  reset();
-  if (selector) {
+  const active = session, control = $('disconnect');
+  if (control.disabled) return;
+  if (active?.tokenSelector) {
+    savedTokenSelector(null);
+    reset();
     $('submit').disabled = true;
     try {
-      const response = await browserRequest('logout', selector);
-      if (!response.ok) throw new Error('Logout was not confirmed.');
+      const res = await tokenSessionRequest('logout', active.tokenSelector);
+      if (!res.ok) throw new Error('Logout was not confirmed.');
     } catch {
       $('status').textContent = 'Disconnected in this tab. The registry could not confirm the session ended.';
     } finally {
       $('submit').disabled = false;
     }
+    $('token').focus();
+    return;
   }
-  $('token').focus();
+  if (active?.selector) {
+    control.disabled = true;
+    try {
+      const res = await managerRequest('logout', active);
+      if (res.status !== 204 && res.status !== 401) throw new Error('Disconnect was not confirmed.');
+    } catch {
+      if (session === active) $('status').textContent = 'Disconnect was not confirmed. Try again.';
+      return;
+    } finally {
+      control.disabled = false;
+    }
+  }
+  if (session === active) { reset(); $('token').focus(); }
 });
 function mayCloseDetail() {
   if (session?.writing) return false;
@@ -265,11 +311,13 @@ $('detail').addEventListener('close', () => {
   }
 });
 window.addEventListener('pagehide', reset);
-function restoreBrowserSession() {
-  const selector = savedSelector();
-  if (selector && /^[A-Za-z0-9_-]{32}$/.test(selector)) void connect({selector});
+function restoreTokenSession() {
+  const selector = savedTokenSelector();
+  if (!selector || !/^[A-Za-z0-9_-]{32}$/.test(selector)) return false;
+  void connect(undefined, undefined, selector);
+  return true;
 }
-window.addEventListener('pageshow', event => { if (event.persisted) restoreBrowserSession(); });
+window.addEventListener('pageshow', event => { if (event.persisted) restoreTokenSession(); });
 for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
 
 async function navigate(next, {focusProposal} = {}) {
@@ -1651,4 +1699,12 @@ async function openDetail(catalog, item, targetVersion = null) {
 }
 $('detail').addEventListener('cancel', (e) => { if (session?.writing) e.preventDefault(); });
 reset();
-restoreBrowserSession();
+// The shared cookie is not enough to attach a tab to a Manager launch.
+if (location.hash.startsWith('#manager-launch=')) {
+  const ticket = location.hash.slice('#manager-launch='.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  savedTokenSelector(null);
+  if (document.body.hasAttribute('data-manager-session') && /^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+    connect(undefined, ticket);
+  }
+} else restoreTokenSession();

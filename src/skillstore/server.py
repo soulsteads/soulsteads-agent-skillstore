@@ -13,7 +13,9 @@ import hashlib
 import json
 import re
 import secrets
+import signal
 import sys
+import threading
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -103,6 +105,14 @@ def load_tokens(store_root: Path) -> dict:
     return read_json(path) if path.is_file() else {}
 
 
+def access_actor(store: LocalStore, digest: str) -> dict | None:
+    entry = load_tokens(store.root).get(digest)
+    if not entry:
+        return None
+    return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
+            'tracked_operator': entry.get('tracked_operator') is True}
+
+
 def add_token(store_root: Path, actor: str, kind: str = "human", *, tracked_operator=False) -> str:
     """Create an access token. Only its SHA-256 is stored; the value is shown once."""
     if kind not in ("human", "agent", "service"):
@@ -135,9 +145,9 @@ def revoke_tokens(store_root: Path, actor: str) -> int:
 # ---------------------------------------------------------------- dispatch
 
 
-def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None):
+def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None, *, tracked_authority=None):
     if method in TRACKED_METHODS:
-        library = AgentLibrary(store, actor)
+        library = AgentLibrary(store, actor, authority=tracked_authority)
         if set(params) - set(TRACKED_METHODS[method]):
             raise UsageError(f'unknown parameters for {method}')
         try:
@@ -180,16 +190,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self.quiet:
             sys.stderr.write("%s %s\n" % (now(), fmt % args))
 
-    def _send(self, status: int, payload: dict, *, cookie: str | None = None) -> None:
-        body = json.dumps(payload).encode()
+    def _send(self, status: int, payload: dict | None, *, headers=()) -> None:
+        body = json.dumps(payload).encode() if payload is not None else b''
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        if payload is not None:
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
         self.send_header('Cache-Control', 'no-store')
-        if cookie is not None:
-            self.send_header('Set-Cookie', cookie)
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def _bearer_digest(self) -> str | None:
         header = self.headers.get("Authorization", "")
@@ -200,11 +212,10 @@ class Handler(BaseHTTPRequestHandler):
         return _hash(header[7:].strip())
 
     def _token_actor(self, digest: str) -> dict:
-        entry = load_tokens(self.store.root).get(digest)
-        if not entry:
+        actor = access_actor(self.store, digest)
+        if actor is None:
             raise PermissionDenied("unknown or revoked access token")
-        return {"actor": entry["actor"], "kind": entry["kind"], "authenticated": True,
-                'tracked_operator': entry.get('tracked_operator') is True}
+        return actor
 
     def _actor(self) -> dict | None:
         digest = self._bearer_digest()
@@ -241,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
                     del self.browser_sessions[next(iter(self.browser_sessions))]
                 self.browser_sessions[key] = (selector, digest, now_seconds + BROWSER_TTL)
             self._send(200, {'ok': True, 'selector': selector},
-                       cookie=self._set_browser_cookie(selector, key, BROWSER_TTL))
+                       headers=(('Set-Cookie', self._set_browser_cookie(selector, key, BROWSER_TTL)),))
             return
 
         if not re.fullmatch(r'[A-Za-z0-9_-]{32}', selector):
@@ -258,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 lease = None
         if action == 'logout':
-            self._send(200, {'ok': True}, cookie=self._set_browser_cookie(selector, '', 0))
+            self._send(200, {'ok': True}, headers=(('Set-Cookie', self._set_browser_cookie(selector, '', 0)),))
             return
         try:
             if lease is None or lease[2] <= monotonic():
@@ -275,6 +286,9 @@ class Handler(BaseHTTPRequestHandler):
         if asset := web.ASSETS.get(self.path):
             filename, content_type = asset
             body = (web.ROOT / filename).read_bytes()
+            launch = getattr(self.server, 'manager_launch', None)
+            if self.path == '/' and launch is not None and launch.advertised(self):
+                body = body.replace(b'<body>', b'<body data-manager-session>', 1)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -290,6 +304,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "error": "not_found", "message": "use POST /v1/rpc"})
 
     def do_POST(self):
+        launch = getattr(self.server, 'manager_launch', None)
+        if launch is not None and self.path in launch.browser_paths:
+            launch.browser_post(self)
+            return
         try:
             if self.path in (BROWSER_PATH + 'session', BROWSER_PATH + 'logout', BROWSER_PATH + 'rpc'):
                 self._browser_request(self.path.removeprefix(BROWSER_PATH))
@@ -331,11 +349,29 @@ def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require
 
 
 def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False) -> None:
-    httpd = make_server(store_root, host, port, require_token_for_read)
-    sys.stderr.write(f"skillstore serving {Path(store_root).resolve()} on http://{host}:{httpd.server_address[1]}\n")
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        httpd.server_close()
+    from . import manager_launch
+
+    config = manager_launch.configuration(host, port)
+    with make_server(store_root, host, port, require_token_for_read) as httpd:
+        launch = previous_sigterm = None
+        try:
+            if config is not None:
+                if threading.current_thread() is threading.main_thread():
+                    def terminate(_signal, _frame):
+                        raise KeyboardInterrupt
+
+                    previous_sigterm = signal.signal(signal.SIGTERM, terminate)
+                launch = manager_launch.start(httpd, httpd.RequestHandlerClass.store, config)
+                httpd.manager_launch = launch[0]
+            sys.stderr.write(f"skillstore serving {Path(store_root).resolve()} on http://{host}:{httpd.server_address[1]}\n")
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if launch is not None:
+                listener, worker = launch
+                listener.shutdown()
+                worker.join()
+                listener.server_close()
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)

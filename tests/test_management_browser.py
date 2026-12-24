@@ -153,6 +153,30 @@ def test_browser_connection_survives_reload_until_disconnect(tmp_path):
         browser.close()
 
 
+@pytest.mark.skipif(bool(os.getenv('SKILLSTORE_TEST_NATIVE')), reason='browser sessions are supported by the Python service')
+def test_unavailable_manager_landing_does_not_restore_manual_token_on_reload(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page()
+        page.goto(url)
+        page.get_by_label('Skillstore access token').fill(token)
+        connect = page.get_by_role('button', name='Connect', exact=True)
+        connect.click()
+        catalog = page.get_by_role('button', name='Global catalog')
+        api.expect(catalog).to_be_visible()
+        page.goto('about:blank')
+        page.goto(url.rstrip('/') + '/#manager-launch=' + 'm' * 43)
+        api.expect(connect).to_be_enabled()
+        assert not page.evaluate('location.hash')
+        page.reload()
+        api.expect(connect).to_be_enabled()
+        api.expect(catalog).to_be_hidden()
+        browser.close()
+
+
 def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
