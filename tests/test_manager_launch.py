@@ -147,8 +147,8 @@ def session_request(authority, action, cookie='', selector=None, rpc=None, *, or
     return request(authority, SESSION + action, body=json.dumps(rpc or {}), headers=headers)
 
 
-def connect(authority, cookie):
-    status, _, body = session_request(authority, 'connect', cookie)
+def connect(authority, cookie, ticket):
+    status, _, body = session_request(authority, 'connect', cookie, rpc={'ticket': ticket})
     assert status == 200
     return json.loads(body)['session']
 
@@ -179,7 +179,7 @@ def test_redeems_once_and_dispatches_as_the_original_actor(registry, launch_path
         assert {'HttpOnly', 'SameSite=Strict', 'Secure', 'Path=/login/manager/'} <= set(attrs)
         assert key not in cookie and ticket not in cookie
         assert redeem(authority, ticket)[0] == 401
-        selector = connect(authority, cookie)
+        selector = connect(authority, cookie, ticket)
         assert browser_rpc(authority, cookie, selector, 'tracked_access') == (
             200, {'ok': True, 'result': {'own': False, 'operate': False, 'review': True}})
         assert browser_rpc(authority, cookie, selector, 'tracked_owners')[0] == 403
@@ -239,7 +239,7 @@ def test_manager_browser_opens_working_panes_without_the_key(registry, launch_pa
                 referrerPolicy: 'no-referrer'});
               return response.status;
             }''', [url + REDEEM, ticket]) == 204
-            page.goto(url)
+            page.goto(url + '/#manager-launch=' + ticket)
             api.expect(page.get_by_role('heading', name='browser-fixture')).to_be_visible()
             api.expect(page.get_by_role('button', name='Agent skills')).to_be_visible()
             page.get_by_role('button', name='Skill review').click()
@@ -256,12 +256,18 @@ def test_manager_browser_opens_working_panes_without_the_key(registry, launch_pa
             api.expect(page.get_by_role('heading', name='Reviewer administration')).to_be_visible()
             page.get_by_role('button', name='Proposals').click()
             api.expect(page.get_by_role('heading', name='No open proposals')).to_be_visible()
-            assert key not in repr(traffic) and ticket not in page.url
+            assert key not in repr(traffic) and page.url == url + '/'
+            assert all(ticket not in address for address, _, _ in traffic)
+            unlaunched = context.new_page()
+            unlaunched.goto(url)
+            api.expect(unlaunched.get_by_role('heading', name='Connect to your registry')).to_be_visible()
+            assert not unlaunched.get_by_role('button', name='Administration').is_visible()
+            unlaunched.close()
             cookies = [c for c in context.cookies() if c['name'].startswith('soulsteads_skillstore_')]
             assert len(cookies) == 1 and cookies[0]['httpOnly'] and cookies[0]['secure']
             assert not context.cookies([manager + '/'])
             assert page.evaluate('''async (url) => (await fetch(url, {method: 'POST',
-              headers: {'Content-Type': 'application/json'}, body: '{}'})).status''', SESSION + 'connect') == 200
+              headers: {'Content-Type': 'application/json'}, body: '{}'})).status''', SESSION + 'connect') == 401
             page.get_by_role('button', name='Disconnect').click()
             api.expect(page.get_by_role('heading', name='Connect to your registry')).to_be_visible()
             page.reload()
@@ -343,7 +349,7 @@ def session_cookie(authority, launch_path, key, old_cookie=None):
         **({'Cookie': old_cookie} if old_cookie else {}),
     })
     assert status == 204
-    return headers['Set-Cookie'].split(';', 1)[0]
+    return headers['Set-Cookie'].split(';', 1)[0], ticket
 
 
 def test_sessions_cannot_inherit_another_tab_or_outlive_scope_and_rotation(registry, launch_path):
@@ -351,10 +357,10 @@ def test_sessions_cannot_inherit_another_tab_or_outlive_scope_and_rotation(regis
     reviewer = add_token(registry.root, 'reviewer')
     with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)}) as (authority, _):
         outstanding = issue(authority, launch_path, reviewer)
-        old = session_cookie(authority, launch_path, reviewer)
-        stale = connect(authority, old)
-        new = session_cookie(authority, launch_path, reader, old)
-        live = connect(authority, new)
+        old, old_ticket = session_cookie(authority, launch_path, reviewer)
+        stale = connect(authority, old, old_ticket)
+        new, new_ticket = session_cookie(authority, launch_path, reader, old)
+        live = connect(authority, new, new_ticket)
         assert browser_rpc(authority, new, stale, 'info')[0] == 401
         assert session_request(authority, 'logout', new, stale)[0] == 401
         assert browser_rpc(authority, old, stale, 'info')[0] == 401
@@ -362,8 +368,8 @@ def test_sessions_cannot_inherit_another_tab_or_outlive_scope_and_rotation(regis
         assert browser_rpc(authority, new, live, 'tracked_reviews')[0] == 403
         registry.set_reviewers(make_actor('owner'), add=['reader'])
         assert browser_rpc(authority, new, live, 'info')[0] == 401
-        new = session_cookie(authority, launch_path, reader)
-        live = connect(authority, new)
+        new, new_ticket = session_cookie(authority, launch_path, reader)
+        live = connect(authority, new, new_ticket)
         assert browser_rpc(authority, new, live, 'tracked_access')[1]['result']['review'] is True
         assert revoke_tokens(registry.root, 'reviewer') == 1
         add_token(registry.root, 'reviewer')
@@ -372,20 +378,41 @@ def test_sessions_cannot_inherit_another_tab_or_outlive_scope_and_rotation(regis
         assert browser_rpc(authority, new, live, 'info')[0] == 401
 
 
+def test_manager_connect_requires_the_matching_unclaimed_launch(registry, launch_path):
+    first_key = add_token(registry.root, 'reader')
+    second_key = add_token(registry.root, 'reviewer')
+    with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)}) as (authority, _):
+        first = issue(authority, launch_path, first_key)
+        assert redeem(authority, first)[0] == 204
+        second = issue(authority, launch_path, second_key)
+        status, headers, _ = redeem(authority, second)
+        assert status == 204
+        cookie = headers['Set-Cookie'].split(';', 1)[0]
+        assert session_request(authority, 'connect', cookie)[0] == 401
+        assert session_request(authority, 'connect', cookie, rpc={'ticket': first})[0] == 401
+        assert headers['X-Skillstore-Launch'] == 'tab-v1'
+        assert headers['Access-Control-Expose-Headers'] == 'X-Skillstore-Launch'
+        status, _, body = session_request(authority, 'connect', cookie, rpc={'ticket': second})
+        assert status == 200
+        assert browser_rpc(authority, cookie, json.loads(body)['session'], 'info')[0] == 200
+        assert session_request(authority, 'connect', cookie, rpc={'ticket': second})[0] == 401
+
+
 def test_agent_manager_grants_must_be_refreshed_when_reviewer_membership_changes(registry, launch_path):
     agent = 'agent-fixture'
     key = add_token(registry.root, agent, 'agent')
     assert registry.config()['policy']['allow_agent_review'] is False
     with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)}) as (authority, _):
-        cookie = session_cookie(authority, launch_path, key)
-        live = connect(authority, cookie)
+        cookie, ticket = session_cookie(authority, launch_path, key)
+        live = connect(authority, cookie, ticket)
         outstanding = issue(authority, launch_path, key)
         assert browser_rpc(authority, cookie, live, 'info')[0] == 200
         registry.set_reviewers(make_actor('owner'), add=[agent])
         assert redeem(authority, outstanding)[0] == 401
         assert browser_rpc(authority, cookie, live, 'info')[0] == 401
-        fresh = session_cookie(authority, launch_path, key)
-        assert browser_rpc(authority, fresh, connect(authority, fresh), 'tracked_access')[1]['result']['review'] is False
+        fresh, fresh_ticket = session_cookie(authority, launch_path, key)
+        assert browser_rpc(authority, fresh, connect(authority, fresh, fresh_ticket),
+                           'tracked_access')[1]['result']['review'] is False
 
 
 @contextmanager
@@ -420,10 +447,13 @@ def test_tickets_are_capped_expiring_and_atomic(registry, launch_path, monkeypat
             attempts = list(pool.map(lambda _: redeem(authority, ticket), range(2)))
         assert sorted(result[0] for result in attempts) == [204, 401]
         cookie = next(headers['Set-Cookie'].split(';', 1)[0] for status, headers, _ in attempts if status == 204)
-        lease = connect(authority, cookie)
+        lease = connect(authority, cookie, ticket)
         assert browser_rpc(authority, cookie, lease, 'info')[0] == 200
         now += 8 * 60 * 60
         assert browser_rpc(authority, cookie, lease, 'info')[0] == 401
+        cookie, ticket = session_cookie(authority, launch_path, key)
+        now += manager_launch.TICKET_TTL
+        assert session_request(authority, 'connect', cookie, rpc={'ticket': ticket})[0] == 401
 
 
 def test_tracked_session_rechecks_key_after_waiting_for_sqlite(registry, launch_path, monkeypatch):
@@ -449,8 +479,8 @@ def test_tracked_session_rechecks_key_after_waiting_for_sqlite(registry, launch_
     monkeypatch.setattr(AgentLibrary, '_db', witness)
     try:
         with serve_in_process(registry, launch_path) as authority:
-            cookie = session_cookie(authority, launch_path, key)
-            lease = connect(authority, cookie)
+            cookie, ticket = session_cookie(authority, launch_path, key)
+            lease = connect(authority, cookie, ticket)
             assert browser_rpc(authority, cookie, lease, 'tracked_list', owner='agent-other')[0] == 403
             assert browser_rpc(authority, cookie, lease, 'tracked_history', name='fixture')[1]['result'][0] == initial
             with ThreadPoolExecutor(1) as worker:

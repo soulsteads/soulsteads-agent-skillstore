@@ -219,7 +219,7 @@ $('connect').addEventListener('submit', async (e) => {
   }
   await connect(token);
 });
-async function connect(token, tokenSelector) {
+async function connect(token, launchTicket, tokenSelector) {
   if (session) return;
   const focusInConnect = () => document.activeElement === document.body
     || $('connect-panel').contains(document.activeElement);
@@ -233,9 +233,9 @@ async function connect(token, tokenSelector) {
   try {
     if (token !== undefined) await startTokenSession(active, token);
     if (token === undefined && !tokenSelector) {
-      const res = await managerRequest('connect', active);
+      const res = await managerRequest('connect', active, { ticket: launchTicket });
       if (session !== active) return;
-      if (res.status === 401) { reset(); return; }
+      if (res.status === 401) throw new Error('Manager launch ended. Reopen Skillstore from Manager or enter an access token.');
       if (!res.ok) throw new Error('Manager session unavailable. Enter an access token to connect manually.');
       const { session: selector } = await res.json();
       if (typeof selector !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(selector)) {
@@ -314,7 +314,7 @@ window.addEventListener('pagehide', reset);
 function restoreTokenSession() {
   const selector = savedTokenSelector();
   if (!selector || !/^[A-Za-z0-9_-]{32}$/.test(selector)) return false;
-  void connect(undefined, selector);
+  void connect(undefined, undefined, selector);
   return true;
 }
 window.addEventListener('pageshow', event => { if (event.persisted) restoreTokenSession(); });
@@ -1699,5 +1699,12 @@ async function openDetail(catalog, item, targetVersion = null) {
 }
 $('detail').addEventListener('cancel', (e) => { if (session?.writing) e.preventDefault(); });
 reset();
-// Only stable Python's configured and admitted listener stamps this capability.
-if (!restoreTokenSession() && document.body.hasAttribute('data-manager-session')) connect();
+// The shared cookie is not enough to attach a tab to a Manager launch.
+if (location.hash.startsWith('#manager-launch=')) {
+  const ticket = location.hash.slice('#manager-launch='.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (document.body.hasAttribute('data-manager-session') && /^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+    savedTokenSelector(null);
+    connect(undefined, ticket);
+  }
+} else restoreTokenSession();

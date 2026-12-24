@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from socketserver import UnixStreamServer
@@ -37,6 +37,7 @@ REDEEM_PATH = COOKIE_PATH + 'redeem'
 CONNECT_PATH = COOKIE_PATH + 'session/connect'
 RPC_PATH = COOKIE_PATH + 'session/rpc'
 LOGOUT_PATH = COOKIE_PATH + 'session/logout'
+HANDOFF_HEADER = 'X-Skillstore-Launch'
 SECRET = re.compile(r'[A-Za-z0-9_-]{43}')
 TICKET_TTL = 20
 TICKET_LIMIT = 32
@@ -74,6 +75,7 @@ class BrowserSession:
     deadline: float
     access: Access
     selector: str
+    pending_digest: str | None = None
 
 
 class BrowserRejection(Exception):
@@ -274,9 +276,10 @@ class ManagerLaunch(UnixStreamServer):
             raise BrowserRejection(400, 'Invalid launch ticket.') from None
         if len(values) != 1 or values[0][0] != 'ticket' or not SECRET.fullmatch(values[0][1]):
             raise BrowserRejection(400, 'Invalid launch ticket.')
+        ticket_digest = _hash(values[0][1])
         with self.store._lock():
             now = time.monotonic()
-            entry = self.tickets.pop(_hash(values[0][1]), None)
+            entry = self.tickets.pop(ticket_digest, None)
             if (entry is None or entry[0] <= now or not self.available()
                     or entry[1] != self.current_access(entry[1].key_digest)):
                 raise signed_out()
@@ -286,7 +289,8 @@ class ManagerLaunch(UnixStreamServer):
             if len(self.sessions) >= SESSION_LIMIT:
                 del self.sessions[min(self.sessions, key=lambda key: self.sessions[key].deadline)]
             token = secrets.token_urlsafe(32)
-            self.sessions[_hash(token)] = BrowserSession(now + SESSION_TTL, entry[1], secrets.token_urlsafe(32))
+            self.sessions[_hash(token)] = BrowserSession(
+                now + TICKET_TTL, entry[1], secrets.token_urlsafe(32), ticket_digest)
         return f'{self.cookie_name}={token}; Path={COOKIE_PATH}; Max-Age={SESSION_TTL}; Secure; HttpOnly; SameSite=Strict'
 
     def browser_session(self, digest, selector=None):
@@ -307,7 +311,18 @@ class ManagerLaunch(UnixStreamServer):
         with self.store._lock():
             entry = self.browser_session(digest, selector)
             if path == CONNECT_PATH:
+                try:
+                    launch = json.loads(data)
+                except (ValueError, RecursionError):
+                    raise signed_out() from None
+                if (entry.pending_digest is None or not isinstance(launch, dict) or set(launch) != {'ticket'}
+                        or not isinstance(launch['ticket'], str) or not SECRET.fullmatch(launch['ticket'])
+                        or not secrets.compare_digest(entry.pending_digest, _hash(launch['ticket']))):
+                    raise signed_out()
+                self.sessions[digest] = replace(entry, deadline=time.monotonic() + SESSION_TTL, pending_digest=None)
                 return 200, {'session': entry.selector}
+            if entry.pending_digest is not None:
+                raise signed_out()
             if path == LOGOUT_PATH:
                 # Do not clear the browser cookie in a potentially delayed response:
                 # another redemption may already have replaced it in this browser.
@@ -348,6 +363,7 @@ class ManagerLaunch(UnixStreamServer):
             if redeem:
                 data = read_body(request, 'application/x-www-form-urlencoded', 160)
                 extra.append(('Set-Cookie', self.redeem(request, data)))
+                extra += [(HANDOFF_HEADER, 'tab-v1'), ('Access-Control-Expose-Headers', HANDOFF_HEADER)]
                 status, payload = 204, None
             else:
                 digest, selector = self.cookie_digest(headers), None
@@ -358,8 +374,9 @@ class ManagerLaunch(UnixStreamServer):
                     if len(candidate) != 1 or not SECRET.fullmatch(candidate[0]):
                         raise signed_out()
                     selector = candidate[0]
-                data = read_body(request, 'application/json', MAX_BODY if path == RPC_PATH else 2)
-                if path != RPC_PATH and data != b'{}':
+                limit = {CONNECT_PATH: 80, RPC_PATH: MAX_BODY, LOGOUT_PATH: 2}[path]
+                data = read_body(request, 'application/json', limit)
+                if path == LOGOUT_PATH and data != b'{}':
                     raise BrowserRejection(400, 'Expected an empty JSON object.')
                 status, payload = self.browser_operation(path, digest, selector, data)
         except BrowserRejection as exc:

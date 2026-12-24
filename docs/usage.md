@@ -216,13 +216,20 @@ both settings and restart to disable launch without disabling manual sign-in.
 
 Manager sends `POST /login/manager/issue` over the mode-`0600` Unix socket using
 HTTP/1.1, the exact dashboard `Host`, no `Origin`, a blank body, and the registry
-key as a Bearer credential. There is no TCP issuance endpoint. A successful
+key as a Bearer credential. There is no TCP issuance endpoint. If the registry
+is busy, retry the launch rather than waiting on the issuer. A successful
 issuer returns `200` with only `{"ticket":"…"}` (43 URL-safe ASCII characters).
 Up to 32 issued tickets are retained in memory; each is single-use and expires
 after 20 seconds. The browser sends only the ticket as a form-urlencoded `ticket`
 field to `POST /login/manager/redeem`. Only the configured Manager origin gets
 credentialed CORS; success is `204` with a host-only, Secure, HttpOnly,
-SameSite=Strict cookie limited to `/login/manager/`. Browser cookies do not
+SameSite=Strict cookie limited to `/login/manager/`. Manager must support the
+`X-Skillstore-Launch: tab-v1` response and pass the ticket in the landing page's
+URL fragment, never its query string. Skillstore clears the fragment before
+connecting, then allows one claim within 20 seconds, only with the matching
+cookie and ticket. An old, superseded, or directly opened tab cannot attach to
+another launch. Reopen from Manager after reloading or sign in manually.
+Browser cookies do not
 isolate ports, so this is a trusted loopback setup, not a boundary against
 hostile local services. The reusable registry key is not sent to the browser.
 
@@ -231,7 +238,7 @@ the original key's identity and existing registry grants: a non-reviewer does
 not gain review or operator access, and an agent keeps its own library scope.
 Redeeming and using a session rechecks the original key and grants; revoking or
 rotating the old key stops further use without waiting for cookie expiry. Use
-**Disconnect** to end the session. The dashboard's cookie-only API is separate
+**Disconnect** to end the session. The dashboard's session API is separate
 from `/v1/rpc`; normal manual access-token entry, CLI and MCP are unchanged.
 
 ## MCP
