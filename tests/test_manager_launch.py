@@ -278,6 +278,19 @@ def test_graceful_sigterm_removes_owned_socket(registry, launch_path):
         assert not launch_path.exists()
 
 
+def test_sigterm_removes_issuer_socket_while_registry_lock_is_held(registry, launch_path):
+    key = add_token(registry.root, 'reader')
+    with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)}) as (authority, process):
+        with registry._lock():
+            status, _, body = request(authority, ISSUE, path=launch_path,
+                                      headers={'Authorization': 'Bearer ' + key})
+            assert status == 503
+            assert 'ticket' not in json.loads(body)
+            process.send_signal(signal.SIGTERM)
+            assert process.wait(timeout=2) == 0
+            assert not launch_path.exists()
+
+
 def test_explicit_unsafe_configuration_never_serves(registry, launch_path):
     options = {ORIGIN: MANAGER, SOCKET: str(launch_path)}
     for host, config in [
@@ -357,6 +370,22 @@ def test_sessions_cannot_inherit_another_tab_or_outlive_scope_and_rotation(regis
         assert redeem(authority, outstanding)[0] == 401
         assert revoke_tokens(registry.root, 'reader') == 1
         assert browser_rpc(authority, new, live, 'info')[0] == 401
+
+
+def test_agent_manager_grants_must_be_refreshed_when_reviewer_membership_changes(registry, launch_path):
+    agent = 'agent-fixture'
+    key = add_token(registry.root, agent, 'agent')
+    assert registry.config()['policy']['allow_agent_review'] is False
+    with serve(registry, {ORIGIN: MANAGER, SOCKET: str(launch_path)}) as (authority, _):
+        cookie = session_cookie(authority, launch_path, key)
+        live = connect(authority, cookie)
+        outstanding = issue(authority, launch_path, key)
+        assert browser_rpc(authority, cookie, live, 'info')[0] == 200
+        registry.set_reviewers(make_actor('owner'), add=[agent])
+        assert redeem(authority, outstanding)[0] == 401
+        assert browser_rpc(authority, cookie, live, 'info')[0] == 401
+        fresh = session_cookie(authority, launch_path, key)
+        assert browser_rpc(authority, fresh, connect(authority, fresh), 'tracked_access')[1]['result']['review'] is False
 
 
 @contextmanager

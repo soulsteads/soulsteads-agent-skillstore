@@ -60,6 +60,7 @@ class Access:
     actor: str
     kind: str
     tracked_operator: bool
+    reviewer: bool
     review: bool
     self_review: bool
 
@@ -223,7 +224,8 @@ class ManagerLaunch(UnixStreamServer):
             self.bound = None
 
     def issue(self, key_digest):
-        with self.store._lock():
+        # The synchronous issuer must not queue behind a registry writer at shutdown.
+        with self.store._lock(wait=False):
             if not self.available():
                 return 503, {'error': 'launch unavailable'}
             access = self.current_access(key_digest)
@@ -244,11 +246,11 @@ class ManagerLaunch(UnixStreamServer):
             return None
         who, kind = actor['actor'], actor['kind']
         policy = self.store.config()['policy']
-        review = who in policy['reviewers']
-        # In addition, the private library independently requires a human for review.
-        review = review and (kind != 'agent' or bool(policy.get('allow_agent_review')))
+        reviewer = who in policy['reviewers']
+        # Membership also gates withdrawal, even when agents cannot review.
+        review = reviewer and (kind != 'agent' or bool(policy.get('allow_agent_review')))
         return Access(key_digest, who, kind, kind == 'human' and actor['tracked_operator'],
-                      review, review and bool(policy.get('allow_self_review')))
+                      reviewer, review, review and bool(policy.get('allow_self_review')))
 
     def advertised(self, request):
         return exact_header(request.headers, 'Host', self.authority) and self.available()

@@ -124,14 +124,14 @@ class LocalStore:
         return store
 
     @contextlib.contextmanager
-    def _lock(self):
+    def _lock(self, *, wait=True):
         # A dashboard request can hold this same registry lock while delegating
         # to a native operation. Never inherit the lock across threads or stores.
         if getattr(self._lock_state, 'held', False):
             yield
             return
         with open(self.root / ".lock", "a+") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
+            fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 self._recover()
                 self._lock_state.held = True
