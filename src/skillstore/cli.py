@@ -161,6 +161,7 @@ def parser():
     q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true"); q.add_argument("--browser-owner-dir")
     q = s.add_parser("issue-owner-enrollment", help="prepare or renew local browser enrollment for one existing human grant")
     q.add_argument("--browser-owner-dir",required=True); q.add_argument("--human-actor",required=True)
+    q.add_argument("--operator", action="store_true", help="explicitly enroll a named browser Operator with both existing grants")
     q = s.add_parser("service", help="render or install a listener service definition")
     service = q.add_subparsers(dest="service_command", required=True)
     install_service = service.add_parser("install", help="write a new listener service definition without starting it")
@@ -297,7 +298,7 @@ def execute(a):
         from .owner_enrollment import issue
         if not sys.stdout.isatty():
             raise UsageError("Owner code issuance requires a local terminal")
-        code=issue(store,a.browser_owner_dir,a.human_actor)
+        code=issue(store,a.browser_owner_dir,a.human_actor,operator=a.operator)
         print(f"One-time enrollment code (valid for 30 minutes): {code}")
         return None
     if c=="token":

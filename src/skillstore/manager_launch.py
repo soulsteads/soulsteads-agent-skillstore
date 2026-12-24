@@ -76,6 +76,7 @@ class BrowserSession:
     access: Access
     selector: str
     pending_digest: str | None = None
+    operator: bool = False  # Explicitly provisioned only by owner enrollment.
 
 
 class BrowserRejection(Exception):
@@ -213,7 +214,10 @@ class RegistryBrowserSessions:
                 return 204, None
             actor = entry.access.native_actor()
             if method not in TRACKED_METHODS or method == 'tracked_access':
-                return 200, {'ok': True, 'result': dispatch(self.store, method, params, actor)}
+                result = dispatch(self.store, method, params, actor)
+                if method == 'tracked_access' and entry.operator:
+                    result['browser_operator'] = entry.access.actor
+                return 200, {'ok': True, 'result': result}
 
         @contextmanager
         def authority():
