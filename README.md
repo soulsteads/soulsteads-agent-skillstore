@@ -7,17 +7,19 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-skillstore/actions/workflows/source-qualification.yml)
 
-**Give your team a shared catalog of versioned, reviewed agent skills.**
+**Share agent skills without losing control of changes.**
 
-When someone updates a release checklist or review skill, see what changed and which version was approved before installing it. If it doesn’t work for your team, restore the previous setup from a backup. Skillstore works on its own.
+A skill is a reusable set of instructions, like a release checklist or code-review guide. Skillstore gives your team a self-hosted catalog of versions you can compare and review before installing. Choose when to update each agent and restore the previous setup from a backup if the change doesn't work for you.
 
-Skillstore is a self-hosted skill registry for teams that want to improve agent behavior deliberately. Share a release checklist or code-review procedure as a particular version, review changes before adoption and choose when to install an update. A review is a recorded decision about the skill, not a guarantee of agent behavior.
+## Skillstore in action
 
-*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads); use Skillstore with its documented CLI or compatible harness without installing other products.*
+Browse reviewed skills and see which versions are ready to use. This desktop screenshot shows a demo registry. The browser catalog is included in the stable release.
+
+![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
 
 ## What is a skill?
 
-A skill is a reusable set of instructions for an agent, sometimes with examples or supporting files. Think of a checklist for writing release notes or a guide for reviewing a pull request. Skillstore keeps the versions in one place so people can see what an agent will be asked to do before they install an update.
+Skills can include supporting files and examples as well as instructions. The catalog lets you inspect those files and instructions before choosing a version.
 
 ## Where it helps
 
@@ -26,12 +28,6 @@ A skill is a reusable set of instructions for an agent, sometimes with examples 
 - **Experiment without changing the team’s copy.** Save a rewrite of your code-review skill to a private library. Compare it with an earlier revision, restore that revision if you prefer it, or submit a specific version for review when it’s ready to share.
 
 The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for browsing, comparing, and reviewing. Install into an agent’s setup with the [CLI or a connected harness](docs/quickstart.md#use-with-a-harness). Approval records a reviewer’s decision about that version; it doesn’t guarantee how an agent will behave.
-
-## Skillstore in action
-
-Browse reviewed skills and see which versions are ready to use. This desktop screenshot shows a demo registry. The browser catalog is included in the stable release.
-
-![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
 
 ## Quickstart
 
@@ -63,6 +59,8 @@ This installs the CLI without a service, like [Homebrew](docs/release-channels.m
 - [Connect a harness](docs/quickstart.md#use-with-a-harness)
 
 [Architecture](docs/ARCHITECTURE.md) · [Support and release checks](docs/support.md)
+
+*Part of [Soulsteads team agent infrastructure](https://github.com/soulsteads/soulsteads); use Skillstore independently with its documented CLI or a compatible harness.*
 
 ## License
 
