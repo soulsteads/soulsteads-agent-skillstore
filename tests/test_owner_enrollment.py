@@ -210,7 +210,7 @@ def test_real_owner_browser_enrollment():
                             page.get_by_role("button", name="Global catalog")
                         ).to_be_visible()
                         # UI-only dual-mode control uses the real owner cookie and
-                        # a synthetic Manager availability probe; the actual
+                        # a synthetic Manager advertisement; the actual
                         # Manager/Unix-socket coexistence journey is tested separately.
                         manager_rpc = []
                         hide_owner_capability = [False]
@@ -227,9 +227,6 @@ def test_real_owner_browser_enrollment():
                                 ),
                             )
 
-                        def manager_probe(route):
-                            route.fulfill(json={"session": "m" * 43})
-
                         def reject_unselected_manager_rpc(route):
                             manager_rpc.append(route.request.url)
                             route.fulfill(status=401, json={"ok": False})
@@ -239,7 +236,7 @@ def test_real_owner_browser_enrollment():
                         )
                         page.route(origin + "/", dashboard_with_manager)
                         page.route(
-                            origin + "/login/manager/session/connect", manager_probe
+                            origin + "/login/manager/session/connect", reject_unselected_manager_rpc
                         )
                         page.route(
                             origin + "/login/manager/session/rpc",
@@ -248,7 +245,7 @@ def test_real_owner_browser_enrollment():
                         page.reload()
                         expect(
                             page.get_by_text(
-                                "Both browser sessions are available. Choose which identity to use.",
+                                "Continue as the owner, or reopen Skillstore from Manager.",
                                 exact=True,
                             )
                         ).to_be_visible()

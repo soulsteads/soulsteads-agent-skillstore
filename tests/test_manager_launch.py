@@ -503,7 +503,7 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
     from skillstore.owner_enrollment import issue as issue_owner
 
     key = add_token(registry.root, "reviewer", tracked_operator=True)
-    add_token(registry.root, "person")
+    person_key = add_token(registry.root, "person")
     private = registry.root.parent / "owner-browser"
     private.mkdir(mode=0o700)
     code = issue_owner(registry, str(private), "person")
@@ -537,9 +537,10 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
                     )
                     == 204
                 )
+                tab.goto(url + "/#manager-launch=" + ticket)
 
             manager_launch(page)
-            page.goto(url)
+            assert not page.evaluate("location.hash")
             api.expect(
                 page.get_by_role("button", name="Administration")
             ).to_be_visible()
@@ -561,6 +562,10 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
             # A different Manager actor becomes available in the same browser.
             other = context.new_page()
             manager_launch(other)
+            api.expect(other.get_by_role("button", name="Administration")).to_be_visible()
+            other.reload()
+            api.expect(other.get_by_text("Reopen Skillstore from Manager to connect again.")).to_be_visible()
+            api.expect(other.get_by_role("button", name="Global catalog")).to_be_hidden()
             other.close()
             page.reload()
             api.expect(page.get_by_role("button", name="Sign out")).to_be_visible()
@@ -570,14 +575,14 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
             fresh.goto(url)
             api.expect(
                 fresh.get_by_text(
-                    "Both browser sessions are available. Choose which identity to use.",
+                    "Continue as the owner, or reopen Skillstore from Manager.",
                     exact=True,
                 )
             ).to_be_visible()
             api.expect(
                 fresh.get_by_role("button", name="Global catalog")
             ).to_be_hidden()
-            fresh.get_by_role("button", name="Continue Manager session").click()
+            manager_launch(fresh)
             api.expect(
                 fresh.get_by_role("button", name="Administration")
             ).to_be_visible()
@@ -588,9 +593,19 @@ def test_owner_and_manager_sessions_keep_explicit_tab_identity(registry, launch_
             page.reload()
             api.expect(login).to_be_visible()
             api.expect(page.get_by_role("button", name="Global catalog")).to_be_hidden()
-            page.get_by_role("button", name="Continue Manager session").click()
-            api.expect(
-                page.get_by_role("button", name="Administration")
-            ).to_be_visible()
+            # The merged access-token refresh stays independent of both paths.
+            page.get_by_text("Use an access token instead", exact=True).click()
+            page.get_by_label("Skillstore access token").fill(person_key)
+            page.get_by_role("button", name="Connect", exact=True).click()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_visible()
+            page.reload()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Administration")).to_be_hidden()
+            api.expect(page.get_by_role("button", name="Sign out")).to_be_hidden()
+            manager_launch(page)
+            api.expect(page.get_by_role("button", name="Administration")).to_be_visible()
+            page.reload()
+            api.expect(page.get_by_text("Reopen Skillstore from Manager to connect again.")).to_be_visible()
+            api.expect(page.get_by_role("button", name="Global catalog")).to_be_hidden()
         finally:
             browser.close()
