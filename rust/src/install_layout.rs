@@ -103,26 +103,106 @@ fn directory_at(
     }
 }
 
-fn open_parent(path: &Path) -> Result<OwnedFd, LayoutError> {
-    let mut at =
-        fs::open("/", dir_flags(), Mode::empty()).map_err(io_step("open filesystem root"))?;
-    let mut resolved = PathBuf::from("/");
-    for part in path.components() {
-        match part {
-            Component::RootDir => {}
-            Component::Normal(segment) => {
-                resolved.push(segment);
-                at = directory_at(&at, segment, &resolved)?.ok_or_else(|| {
-                    LayoutError::Io(
-                        "open existing installation parent",
-                        std::io::Error::from(std::io::ErrorKind::NotFound),
-                    )
-                })?;
+fn filesystem_root() -> Result<OwnedFd, LayoutError> {
+    fs::open("/", dir_flags(), Mode::empty()).map_err(io_step("open filesystem root"))
+}
+
+#[derive(Debug)]
+struct ParentChain {
+    path: PathBuf,
+    fd: OwnedFd,
+    identities: Vec<Identity>,
+}
+
+impl ParentChain {
+    // Stop at the first truly missing directory. An existing symlink,
+    // non-directory, or inaccessible entry is an error, not an absent path.
+    fn open(path: &Path) -> Result<Self, LayoutError> {
+        let fd = filesystem_root()?;
+        let mut chain = Self {
+            path: PathBuf::from("/"),
+            identities: vec![descriptor_id(&fd)?],
+            fd,
+        };
+        for part in path.components() {
+            match part {
+                Component::RootDir => {}
+                Component::Normal(name) => {
+                    let next = chain.path.join(name);
+                    let Some(child) = directory_at(&chain.fd, name, &next)? else {
+                        break;
+                    };
+                    chain.identities.push(descriptor_id(&child)?);
+                    chain.path = next;
+                    chain.fd = child;
+                }
+                _ => return Err(LayoutError::InvalidTarget),
             }
-            _ => return Err(LayoutError::InvalidTarget),
         }
+        Ok(chain)
     }
-    Ok(at)
+
+    fn recheck(&self) -> Result<OwnedFd, LayoutError> {
+        let bound = Self::open(&self.path)?;
+        if bound.identities != self.identities {
+            return Err(LayoutError::Moved);
+        }
+        Ok(bound.fd)
+    }
+
+    // A failed fsync can leave the newest ancestor visible. It must be
+    // the deepest existing directory: we sync each name before descending.
+    fn sync_existing_name(&self) -> Result<(), LayoutError> {
+        let Some(containing_path) = self.path.parent() else {
+            return Ok(());
+        };
+        let containing = Self::open(containing_path)?;
+        let (identity, prefix) = self.identities.split_last().expect("includes root");
+        if containing.identities != prefix {
+            return Err(LayoutError::Moved);
+        }
+        let name = self.path.file_name().expect("nonroot path");
+        let child = directory_at(&containing.fd, name, &self.path)?.ok_or(LayoutError::Moved)?;
+        if descriptor_id(&child)? != *identity {
+            return Err(LayoutError::Moved);
+        }
+        if owned_parent(&containing.fd)? {
+            sync_directory(&containing.fd, "sync existing installation ancestor")?;
+            self.recheck()?;
+        }
+        Ok(())
+    }
+
+    fn create_missing(&mut self, path: &Path) -> Result<(), LayoutError> {
+        let missing = path.strip_prefix(&self.path).expect("walked prefix");
+        for name in missing {
+            let next = self.path.join(name);
+            let child = self.create_target_directory(name, &next)?;
+            self.identities.push(descriptor_id(&child)?);
+            self.path = next;
+            self.fd = child;
+        }
+        Ok(())
+    }
+
+    fn create_target_directory(&self, name: &OsStr, path: &Path) -> Result<OwnedFd, LayoutError> {
+        let parent = self.recheck()?;
+        require_owned_parent(&parent)?;
+        create_dir(&parent, name, TARGET_DIR)?;
+        let child = directory_at(&parent, name, path)?.ok_or(LayoutError::Moved)?;
+        require_owned_parent(&child)?;
+        let id = descriptor_id(&child)?;
+        // A concurrent mkdir winner may not yet have synced the new name.
+        // Flush it here as well, before using the child as a parent.
+        self.recheck()?;
+        sync_directory(&parent, "sync newly named installation directory")?;
+        let bound_parent = self.recheck()?;
+        let bound = directory_at(&bound_parent, name, path)?.ok_or(LayoutError::Moved)?;
+        if descriptor_id(&bound)? != id {
+            return Err(LayoutError::Moved);
+        }
+        Ok(child)
+    }
 }
 
 #[derive(Debug)]
@@ -133,8 +213,8 @@ pub struct InstallationLayout {
 }
 
 impl InstallationLayout {
-    /// Resolve a target without modifying the filesystem. No tilde expansion
-    /// or scanning of alternate state paths; the parent must already exist.
+    /// Resolve a target without modifying the filesystem. A missing parent
+    /// means the layout is absent; an unsafe existing path is rejected.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
         let path = path.as_ref();
         if path.as_os_str().is_empty() {
@@ -169,8 +249,10 @@ impl InstallationLayout {
             legacy_path: normalized.join(".skillstore"),
             target_path: normalized,
         };
-        let parent = open_parent(layout.parent_path())?;
-        layout.scan(&parent)?;
+        let parent = ParentChain::open(layout.parent_path())?;
+        if parent.path == layout.parent_path() {
+            layout.scan(&parent.fd)?;
+        }
         Ok(layout)
     }
 
@@ -225,8 +307,8 @@ impl InstallationLayout {
     }
 
     /// Open the private sibling and retain an exclusive nonblocking lock.
-    /// With `create`, may create only the empty target, sibling and lock file.
-    /// Never replays pending transactions or creates ancestor directories.
+    /// With `create`, may create missing ancestors, the empty target, its
+    /// sibling and the lock file. Never replays pending transactions.
     pub fn lock(&self, create: bool) -> Result<Option<LockedLayout>, LayoutError> {
         self.lock_impl(create, false)
     }
@@ -242,31 +324,49 @@ impl InstallationLayout {
         create: bool,
         allow_pending: bool,
     ) -> Result<Option<LockedLayout>, LayoutError> {
-        let parent = open_parent(self.parent_path())?;
-        let (mut target, mut metadata) = self.scan(&parent)?;
+        let mut parent = ParentChain::open(self.parent_path())?;
+        let (mut target, mut metadata) = if parent.path == self.parent_path() {
+            self.scan(&parent.fd)?
+        } else {
+            (None, None)
+        };
         if metadata.is_none() {
             if !create {
                 return Ok(None);
             }
-            require_owned_parent(&parent)?;
-            if target.is_none() {
-                create_dir(&parent, self.target_name(), TARGET_DIR)?;
+            require_owned_parent(&parent.fd)?;
+            parent.sync_existing_name()?;
+            if parent.path != self.parent_path() {
+                parent.create_missing(self.parent_path())?;
+                (target, metadata) = self.scan(&parent.fd)?;
             }
-            let made = create_dir(&parent, self.meta_name(), PRIVATE_DIR)?;
+        }
+        if metadata.is_none() {
+            if target.is_none() {
+                parent.create_target_directory(self.target_name(), &self.target_path)?;
+            }
+            let bound = parent.recheck()?;
+            require_owned_parent(&bound)?;
+            let made = create_dir(&bound, self.meta_name(), PRIVATE_DIR)?;
             if made {
-                let state = directory_at(&parent, self.meta_name(), &self.metadata_path)?
+                let state = directory_at(&bound, self.meta_name(), &self.metadata_path)?
                     .ok_or(LayoutError::Moved)?;
+                require_owned_parent(&state)?;
                 fs::fchmod(&state, PRIVATE_DIR)
                     .map_err(io_step("set external state directory permissions"))?;
-                fs::fsync(&state).map_err(io_step("sync external state directory"))?;
-                fs::fsync(&parent).map_err(io_step("sync installation parent"))?;
             }
-            (target, metadata) = self.scan(&parent)?;
+            (target, metadata) = self.scan(&parent.recheck()?)?;
         }
         let target = target.ok_or(LayoutError::MissingTarget)?;
         let metadata = metadata.ok_or(LayoutError::Moved)?;
         if !allow_pending {
             reject_pending(&metadata)?;
+        }
+        if create {
+            // A failed first-use sync can leave the target and its metadata
+            // sibling visible. Establish durability on write retries too.
+            sync_directory(&metadata, "sync external state directory")?;
+            sync_directory(&parent.recheck()?, "sync installation parent")?;
         }
         let lock = open_lock(&metadata, create)?;
         let lock = match crate::platform::FlockGuard::acquire(
@@ -292,16 +392,30 @@ impl InstallationLayout {
         if !allow_pending {
             reject_pending(&guard.metadata)?;
         }
+
         Ok(Some(guard))
     }
 }
 
 fn require_owned_parent(parent: &OwnedFd) -> Result<(), LayoutError> {
-    let stat = fs::fstat(parent).map_err(io_step("inspect installation parent"))?;
-    if stat.st_uid != geteuid().as_raw() || stat.st_mode & 0o022 != 0 {
+    if !owned_parent(parent)? {
         return Err(LayoutError::UnsafeParent);
     }
     Ok(())
+}
+
+fn owned_parent(parent: &OwnedFd) -> Result<bool, LayoutError> {
+    let stat = fs::fstat(parent).map_err(io_step("inspect installation parent"))?;
+    Ok(stat.st_uid == geteuid().as_raw() && stat.st_mode & 0o022 == 0)
+}
+
+fn sync_directory(fd: &OwnedFd, step: &'static str) -> Result<(), LayoutError> {
+    loop {
+        match fs::fsync(fd) {
+            Err(Errno::INTR) => continue,
+            result => return result.map_err(io_step(step)),
+        }
+    }
 }
 
 fn create_dir(parent: &OwnedFd, name: &OsStr, mode: Mode) -> Result<bool, LayoutError> {
@@ -366,7 +480,7 @@ fn open_lock(meta: &OwnedFd, create: bool) -> Result<OwnedFd, LayoutError> {
 #[derive(Debug)]
 pub struct LockedLayout {
     layout: InstallationLayout,
-    parent: OwnedFd,
+    parent: ParentChain,
     target: OwnedFd,
     metadata: OwnedFd,
     lock: crate::platform::FlockGuard<OwnedFd>,
@@ -374,7 +488,7 @@ pub struct LockedLayout {
 
 impl LockedLayout {
     pub fn parent(&self) -> &OwnedFd {
-        &self.parent
+        &self.parent.fd
     }
     pub fn target(&self) -> &OwnedFd {
         &self.target
@@ -384,10 +498,7 @@ impl LockedLayout {
     }
 
     pub fn recheck(&self) -> Result<(), LayoutError> {
-        let parent = open_parent(self.layout.parent_path())?;
-        if descriptor_id(&parent)? != descriptor_id(&self.parent)? {
-            return Err(LayoutError::Moved);
-        }
+        let parent = self.parent.recheck()?;
         let (target, metadata) = self.layout.scan(&parent)?;
         let target = target.ok_or(LayoutError::Moved)?;
         let metadata = metadata.ok_or(LayoutError::Moved)?;

@@ -102,33 +102,48 @@ fn digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
+/// Opaque lookup key, constructed only by parsing a bearer header. It is
+/// never accepted as a credential on the wire.
+#[derive(Clone)]
+pub(crate) struct BearerDigest(String);
+
+impl BearerDigest {
+    pub(crate) fn from_header(header: &str) -> io::Result<Self> {
+        let token = header
+            .strip_prefix("Bearer ")
+            .ok_or_else(|| denied("unsupported Authorization scheme"))?
+            .trim();
+        if token.is_empty() || token.len() > 512 {
+            return Err(denied("unknown or revoked access token"));
+        }
+        Ok(Self(digest(token)))
+    }
+
+    pub(crate) fn lookup(&self, root: &Path) -> io::Result<Actor> {
+        let root = open_root(root)?;
+        let tokens = match open_access(&root)? {
+            Some(access) => load(&access)?,
+            None => Tokens::new(),
+        };
+        let entry = tokens
+            .get(&self.0)
+            .filter(|entry| !entry.actor.is_empty() && is_kind(&entry.kind))
+            .ok_or_else(|| denied("unknown or revoked access token"))?;
+        Ok(Actor {
+            actor: entry.actor.clone(),
+            kind: entry.kind.clone(),
+            authenticated: true,
+            tracked_operator: entry.tracked_operator && entry.kind == "human",
+        })
+    }
+}
+
 /// A missing header does not imply permission; the caller enforces its anonymous-read policy.
 pub fn authenticate(root: &Path, authorization: Option<&str>) -> io::Result<Option<Actor>> {
     let Some(header) = authorization.filter(|header| !header.is_empty()) else {
         return Ok(None);
     };
-    let token = header
-        .strip_prefix("Bearer ")
-        .ok_or_else(|| denied("unsupported Authorization scheme"))?
-        .trim();
-    if token.is_empty() || token.len() > 512 {
-        return Err(denied("unknown or revoked access token"));
-    }
-    let root = open_root(root)?;
-    let tokens = match open_access(&root)? {
-        Some(access) => load(&access)?,
-        None => Tokens::new(),
-    };
-    let entry = tokens
-        .get(&digest(token))
-        .filter(|entry| !entry.actor.is_empty() && is_kind(&entry.kind))
-        .ok_or_else(|| denied("unknown or revoked access token"))?;
-    Ok(Some(Actor {
-        actor: entry.actor.clone(),
-        kind: entry.kind.clone(),
-        authenticated: true,
-        tracked_operator: entry.tracked_operator && entry.kind == "human",
-    }))
+    BearerDigest::from_header(header)?.lookup(root).map(Some)
 }
 
 fn is_kind(value: &str) -> bool {

@@ -14,7 +14,7 @@ use rustix::{
 use serde_json::{json, Value};
 use std::{error::Error, fmt, fs::File, io::Read, path::Path};
 
-const MAX_JSON_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_JSON_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum RegistryError {

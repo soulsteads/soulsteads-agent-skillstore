@@ -123,7 +123,6 @@ def test_browser_operator_visual_contract(tmp_path):
             browser.close()
 
 
-@pytest.mark.skipif(bool(os.getenv('SKILLSTORE_TEST_NATIVE')), reason='browser sessions are supported by the Python service')
 def test_browser_connection_survives_reload_until_disconnect(tmp_path):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -144,7 +143,9 @@ def test_browser_connection_survives_reload_until_disconnect(tmp_path):
         assert page.evaluate('document.cookie') == ''
         assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', token)
 
-        page.get_by_role('button', name='Disconnect').click()
+        with page.expect_response(lambda response: response.url.endswith('/v1/browser/logout')) as logout:
+            page.get_by_role('button', name='Disconnect').click()
+        assert logout.value.status == 200
         api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_enabled()
         page.reload()
         api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()

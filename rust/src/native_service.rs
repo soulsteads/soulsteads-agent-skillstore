@@ -2,10 +2,159 @@
 //! replace the supported Python service yet.
 
 use crate::{
-    http_transport::{HttpServer, RpcError, StaticAsset},
+    access_tokens::BearerDigest,
+    http_transport::{
+        BrowserReply, BrowserRequest, HttpServer, RpcError, StaticAsset, BROWSER_SESSION_TTL,
+    },
     registry::Registry,
 };
-use std::{error::Error, io, net::SocketAddr, path::Path};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque, error::Error, io, net::SocketAddr, path::Path, sync::Mutex,
+    time::Instant,
+};
+
+const MAX_BROWSER_SESSIONS: usize = 1024;
+
+struct SessionLease {
+    cookie_digest: [u8; 32],
+    selector: String,
+    // Recheck the access table on each RPC without retaining the bearer or grants.
+    bearer_digest: BearerDigest,
+    expires: Instant,
+}
+
+#[derive(Default)]
+struct BrowserSessions(Mutex<VecDeque<SessionLease>>);
+
+fn http_error(status: u16, code: &str, message: &str) -> RpcError {
+    RpcError {
+        status,
+        payload: json!({"ok":false, "error":code, "message":message}),
+    }
+}
+
+fn internal_error() -> RpcError {
+    http_error(500, "error", "internal server error")
+}
+
+fn session_ended() -> RpcError {
+    RpcError {
+        status: 401,
+        payload: json!({"ok":false, "message":"Session ended. Connect again."}),
+    }
+}
+
+impl From<crate::rpc_dispatch::RpcError> for RpcError {
+    fn from(error: crate::rpc_dispatch::RpcError) -> Self {
+        Self {
+            status: error.status,
+            payload: error.body,
+        }
+    }
+}
+
+impl BrowserSessions {
+    fn handle(
+        &self,
+        root: &Path,
+        location: &str,
+        version: &str,
+        request: BrowserRequest,
+    ) -> Result<BrowserReply, RpcError> {
+        match request {
+            BrowserRequest::Connect { authorization } => {
+                let bearer_digest = BearerDigest::from_header(&authorization)
+                    .and_then(|digest| digest.lookup(root).map(|_| digest))
+                    .map_err(|err| {
+                        if err.kind() == io::ErrorKind::PermissionDenied {
+                            http_error(403, "permission_denied", &err.to_string())
+                        } else {
+                            internal_error()
+                        }
+                    })?;
+                let mut entropy = [0u8; 56];
+                getrandom::fill(&mut entropy).map_err(|_| internal_error())?;
+                let selector = URL_SAFE_NO_PAD.encode(&entropy[..24]);
+                let cookie = URL_SAFE_NO_PAD.encode(&entropy[24..]);
+                let cookie_digest = Sha256::digest(cookie.as_bytes()).into();
+                let mut leases = self.0.lock().map_err(|_| internal_error())?;
+                let now = Instant::now();
+                leases.retain(|lease| lease.expires > now);
+                if leases
+                    .iter()
+                    .any(|lease| lease.selector == selector || lease.cookie_digest == cookie_digest)
+                {
+                    return Err(internal_error());
+                }
+                if leases.len() >= MAX_BROWSER_SESSIONS {
+                    leases.pop_front();
+                }
+                leases.push_back(SessionLease {
+                    cookie_digest,
+                    selector: selector.clone(),
+                    bearer_digest,
+                    expires: now + BROWSER_SESSION_TTL,
+                });
+                Ok(BrowserReply::Connected { selector, cookie })
+            }
+            BrowserRequest::Logout(session) => {
+                if let Some(cookie) = session.cookie {
+                    let digest: [u8; 32] = Sha256::digest(cookie.as_bytes()).into();
+                    self.0
+                        .lock()
+                        .map_err(|_| internal_error())?
+                        .retain(|lease| {
+                            lease.selector != session.selector || lease.cookie_digest != digest
+                        });
+                }
+                Ok(BrowserReply::LoggedOut {
+                    selector: session.selector,
+                })
+            }
+            BrowserRequest::Rpc {
+                session,
+                method,
+                params,
+            } => {
+                let cookie = session.cookie.ok_or_else(session_ended)?;
+                let digest: [u8; 32] = Sha256::digest(cookie.as_bytes()).into();
+                let bearer_digest = {
+                    let mut leases = self.0.lock().map_err(|_| internal_error())?;
+                    let now = Instant::now();
+                    leases.retain(|lease| lease.expires > now);
+                    leases
+                        .iter()
+                        .find(|lease| {
+                            lease.selector == session.selector && lease.cookie_digest == digest
+                        })
+                        .ok_or_else(session_ended)?
+                        .bearer_digest
+                        .clone()
+                };
+                let actor = bearer_digest.lookup(root).map_err(|error| {
+                    if error.kind() == io::ErrorKind::PermissionDenied {
+                        session_ended()
+                    } else {
+                        internal_error()
+                    }
+                })?;
+                crate::rpc_dispatch::native_http_dispatch(
+                    root,
+                    location,
+                    version,
+                    Some(actor),
+                    &method,
+                    &params,
+                )
+                .map(BrowserReply::Rpc)
+                .map_err(Into::into)
+            }
+        }
+    }
+}
 
 fn asset(path: &str) -> Option<StaticAsset> {
     const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -56,9 +205,15 @@ pub fn serve(
         .enable_all()
         .build()?;
     runtime.block_on(async move {
+        let browser_root = root.clone();
+        let browser_location = location.clone();
+        let browser_sessions = BrowserSessions::default();
         let server = HttpServer::bind(address, store_id, version.to_owned(), private_read)
             .await?
-            .with_assets(asset);
+            .with_assets(asset)
+            .with_browser(move |request| {
+                browser_sessions.handle(&browser_root, &browser_location, version, request)
+            });
         // Port 0 is useful for a local transient test. Never print tokens or RPC arguments.
         eprintln!(
             "Skillstore Rust listening on http://{}",
@@ -67,10 +222,7 @@ pub fn serve(
         server
             .serve(move |request| {
                 crate::rpc_dispatch::native_http(&root, &location, version, private_read, request)
-                    .map_err(|e| RpcError {
-                        status: e.status,
-                        payload: e.body,
-                    })
+                    .map_err(Into::into)
             })
             .await
     })?;
@@ -142,4 +294,80 @@ pub fn serve_mcp(
         server.serve(authorize, catalog, skills).await
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_transport::{BrowserSession, RpcRequest};
+    use serde_json::Map;
+
+    #[test]
+    fn expired_browser_session_cannot_dispatch_with_a_live_bearer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("registry");
+        let location = root.to_str().unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        let credential_file = dir.path().join("fixture-credential");
+        crate::init::init(&root, &[], "fixture-owner", "human").unwrap();
+        crate::access_tokens::mint_to_file(
+            &root,
+            "fixture-reader",
+            "human",
+            false,
+            &crate::submission::timestamp(),
+            &credential_file,
+        )
+        .unwrap();
+        let credential = std::fs::read_to_string(&credential_file).unwrap();
+        let authorization = format!("Bearer {}", credential.trim());
+        let sessions = BrowserSessions::default();
+        let Ok(BrowserReply::Connected { selector, cookie }) = sessions.handle(
+            &root,
+            location,
+            version,
+            BrowserRequest::Connect {
+                authorization: authorization.clone(),
+            },
+        ) else {
+            panic!("expected a session for the valid fixture bearer");
+        };
+        let rpc = || BrowserRequest::Rpc {
+            session: BrowserSession {
+                selector: selector.clone(),
+                cookie: Some(cookie.clone()),
+            },
+            method: "info".to_owned(),
+            params: Map::new(),
+        };
+
+        let deadline = sessions.0.lock().unwrap()[0].expires;
+        assert!(matches!(
+            sessions.handle(&root, location, version, rpc()),
+            Ok(BrowserReply::Rpc(_))
+        ));
+        assert_eq!(
+            sessions.0.lock().unwrap()[0].expires,
+            deadline,
+            "browser RPC must not extend the lease"
+        );
+        sessions.0.lock().unwrap()[0].expires = Instant::now();
+        assert!(matches!(
+            sessions.handle(&root, location, version, rpc()),
+            Err(RpcError { status: 401, .. })
+        ));
+        assert!(sessions.0.lock().unwrap().is_empty());
+        assert!(crate::rpc_dispatch::native_http(
+            &root,
+            location,
+            version,
+            true,
+            RpcRequest {
+                method: "info".to_owned(),
+                params: Map::new(),
+                authorization: Some(authorization),
+            }
+        )
+        .is_ok());
+    }
 }

@@ -5,6 +5,7 @@ on:
     paths:
       - 'rust/**'
       - 'src/skillstore/**'
+      - 'tests/test_browser_ui.py'
       - 'tests/test_management_browser.py'
       - 'tests/test_git_remote.py'
       - 'scripts/qualify_release.py'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'rust/**'
       - 'src/skillstore/**'
+      - 'tests/test_browser_ui.py'
       - 'tests/test_management_browser.py'
       - 'tests/test_git_remote.py'
       - 'scripts/qualify_release.py'
@@ -81,6 +83,19 @@ jobs:
           "${bin%/*}/skillstore" --version
           python -B scripts/qualify_release.py --skillstore "$bin" --scratch "$scratch"
           python -B rust/tests/qualify_mcp_sdk.py --skillstore "$bin"
+          # The compatibility oracle is the published package, not a source import.
+          wheel=soulsteads_agent_skillstore-0.3.0-py3-none-any.whl
+          curl --fail --silent --show-error --location --max-time 90 \
+            --output "$scratch/$wheel" \
+            "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v0.3.0/$wheel"
+          (
+            cd "$scratch"
+            printf '%s  %s\n' '70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82' "$wheel" | shasum -a 256 -c
+          )
+          python -m venv "$scratch/legacy"
+          "$scratch/legacy/bin/python" -m pip install 'PyYAML==6.0.3' "$scratch/$wheel"
+          TMPDIR="$scratch" python -B rust/tests/qualify_cutover.py \
+            --skillstore "$bin" --legacy "$scratch/legacy/bin/skillstore"
       - name: Run existing management journeys against the native service in Chromium
         if: runner.os == 'Linux'
         env:
@@ -92,7 +107,7 @@ jobs:
           TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           export TMPDIR
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/release/skillstore-rust"
-          PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_management_browser.py
+          PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_browser_ui.py tests/test_management_browser.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py -k 'local_checkout or remote_ref_refresh'
       - name: Qualify the Linux Debian package and native container candidate
         if: runner.os == 'Linux'

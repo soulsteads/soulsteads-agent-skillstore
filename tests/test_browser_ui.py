@@ -1,11 +1,162 @@
+from contextlib import contextmanager
 import http.client
 import json
+import os
+import re
+import socket
 import threading
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+import pytest
 
 from skillstore import server as registry
 from skillstore.server import Handler
-from skillstore.store import LocalStore
+from skillstore.store import LocalStore, make_actor
+from test_management_browser import browser_server
+
+
+@contextmanager
+def rpc_client(url):
+    address = urlsplit(url)
+    conn = http.client.HTTPConnection(address.hostname, address.port, timeout=3)
+
+    def post(path, headers, method='tracked_access'):
+        body = json.dumps({'method': method}).encode()
+        if isinstance(headers, dict):
+            conn.request('POST', path, body, headers)
+        else:
+            conn.putrequest('POST', path)
+            conn.putheader('Content-Length', str(len(body)))
+            for name, value in headers:
+                conn.putheader(name, value)
+            conn.endheaders(body)
+        response = conn.getresponse()
+        return response.status, {k.lower(): v for k, v in response.getheaders()}, json.loads(response.read())
+
+    try:
+        yield post
+    finally:
+        conn.close()
+
+
+def exchange(post, token):
+    status, headers, data = post('/v1/browser/session', {
+        'Authorization': f'Bearer {token}', 'X-Skillstore-Session': 'connect',
+    })
+    assert status == 200
+    assert headers['cache-control'] == 'no-store'
+    cookie, *attributes = headers['set-cookie'].split('; ')
+    assert set(attributes) == {'Secure', 'HttpOnly', 'SameSite=Strict', 'Path=/v1/browser/', 'Max-Age=28800'}
+    assert set(data) == {'ok', 'selector'} and data['ok'] is True
+    assert re.fullmatch(r'[A-Za-z0-9_-]{32}', data['selector'])
+    prefix = f"skillstore_session_{data['selector']}="
+    assert cookie.startswith(prefix)
+    assert re.fullmatch(r'[A-Za-z0-9_-]{43}', cookie[len(prefix):])
+    return {'Cookie': cookie, 'X-Skillstore-Session': data['selector']}
+
+
+def test_browser_session_exchange_authenticates_rpc_only(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        session = exchange(post, token)
+        assert post('/v1/browser/rpc', session)[2]['result']['review'] is True
+        assert post('/v1/rpc', session)[0] == 403
+        assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 200
+
+
+def test_browser_session_checks_selector_and_fetch_metadata_before_dispatch(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        status, headers, _ = post('/v1/browser/session', {
+            'Authorization': 'Bearer invalid-fixture-token', 'X-Skillstore-Session': 'connect',
+        })
+        assert status == 403 and 'set-cookie' not in headers
+        status, headers, _ = post('/v1/browser/session', {
+            'Authorization': f'Bearer {token}', 'X-Skillstore-Session': 'connect', 'Sec-Fetch-Site': 'same-site',
+        })
+        assert status == 403 and 'set-cookie' not in headers
+        first, second = exchange(post, token), exchange(post, token)
+        assert first != second
+        assert post('/v1/browser/rpc', {'Cookie': first['Cookie']})[0] == 403
+        assert post('/v1/browser/rpc', dict(second, Cookie=first['Cookie']))[0] == 401
+        not_a_session = {'X-Skillstore-Session': first['X-Skillstore-Session'], 'Authorization': f'Bearer {token}'}
+        assert post('/v1/browser/rpc', not_a_session)[0] == 401
+        assert post('/v1/browser/rpc', dict(first, **{'Sec-Fetch-Site': 'cross-site'}))[0] == 403
+        assert post('/v1/browser/rpc', first)[0] == 200
+
+
+def test_browser_session_logout_only_ends_matching_session(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', [])
+    token = registry.add_token(store.root, 'reader')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        first, second = exchange(post, token), exchange(post, token)
+        status, headers, body = post('/v1/browser/logout', first)
+        assert (status, body) == (200, {'ok': True})
+        assert headers['set-cookie'] == f"skillstore_session_{first['X-Skillstore-Session']}=; Path=/v1/browser/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+        assert post('/v1/browser/rpc', first)[0] == 401
+        assert post('/v1/browser/rpc', second)[0] == 200
+        assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 200
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        assert post('/v1/browser/rpc', second)[0] == 401
+        assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 200
+
+
+def test_browser_session_rechecks_grant_and_token(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        session = exchange(post, token)
+        assert post('/v1/browser/rpc', session, method='tracked_reviews')[0] == 200
+        store.set_reviewers(make_actor('owner'), remove=['reviewer'])
+        assert post('/v1/browser/rpc', session, method='tracked_reviews')[0] == 403
+        assert post('/v1/browser/rpc', session)[2]['result']['review'] is False
+        assert registry.revoke_tokens(store.root, 'reviewer') == 1
+        status, headers, body = post('/v1/browser/rpc', session)
+        assert status == 401 and 'set-cookie' not in headers
+        assert body == {'ok': False, 'message': 'Session ended. Connect again.'}
+        assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 403
+
+
+@pytest.mark.skipif(not os.getenv('SKILLSTORE_TEST_NATIVE'), reason='native transport rejects duplicate admission headers')
+def test_native_browser_rejects_ambiguous_admission_headers(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        connect = [('X-Skillstore-Session', 'connect'), ('Authorization', f'Bearer {token}')]
+        status, headers, _ = post('/v1/browser/session', [*connect, ('Authorization', 'Bearer invalid-fixture-token')])
+        assert status == 403 and 'set-cookie' not in headers
+        session = exchange(post, token)
+        for extras, expected_status in (
+            ([('X-Skillstore-Session', session['X-Skillstore-Session'])], 403),
+            ([('Sec-Fetch-Site', 'same-origin'), ('Sec-Fetch-Site', 'cross-site')], 403),
+            ([('Cookie', session['Cookie'])], 401),
+        ):
+            assert post('/v1/browser/rpc', [*session.items(), *extras])[0] == expected_status
+        assert post('/v1/browser/rpc', session)[0] == 200
+
+
+@pytest.mark.skipif(not os.getenv('SKILLSTORE_TEST_NATIVE'), reason='native transport sends 100 Continue before reading the RPC body')
+def test_native_browser_rpc_rechecks_revocation_after_body_read(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, rpc_client(url) as post:
+        session = exchange(post, token)
+        assert post('/v1/browser/rpc', session)[2]['result']['review'] is True
+        address = urlsplit(url)
+        body = b'{"method":"tracked_access"}'
+        headers = dict(session, Host=address.netloc, Expect='100-continue', **{'Content-Length': str(len(body))})
+        with socket.create_connection((address.hostname, address.port), timeout=3) as connection:
+            with connection.makefile('rb') as reader:
+                wire = '\r\n'.join(['POST /v1/browser/rpc HTTP/1.1', *[f'{k}: {v}' for k, v in headers.items()], '', ''])
+                connection.sendall(wire.encode('ascii'))
+                assert reader.readline() == b'HTTP/1.1 100 Continue\r\n'
+                assert reader.readline() == b'\r\n'
+                assert registry.revoke_tokens(store.root, 'reviewer') == 1
+                connection.sendall(body)
+                assert reader.readline().split()[1] == b'401'
 
 
 def test_browser_routes_and_authentication():
