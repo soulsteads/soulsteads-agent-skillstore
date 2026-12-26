@@ -30,6 +30,16 @@ LISTENER_BANNER = re.compile(
     rb"http://127\.0\.0\.1:(\d+)\r?\n"
 )
 MAX_STARTUP_LOG = 64 * 1024
+PUBLISHED_LOOPBACK_SITE = Path(__file__).resolve().parent / "fixtures/cutover_loopback"
+
+
+def published_listener_environment(environment):
+    # This is the installed-wheel oracle, never the candidate source. Only the
+    # isolated published-Python listener gets the fixture's sitecustomize;
+    # its literal loopback HTTPServer name lookup must not depend on runner DNS.
+    # The actual listener, banner, authenticated RPCs and state are unchanged.
+    assert "PYTHONPATH" not in environment, "published listener must not import candidate source"
+    return {**environment, "PYTHONPATH": str(PUBLISHED_LOOPBACK_SITE), "PYTHONDONTWRITEBYTECODE": "1"}
 
 
 def await_listener(child, transcript, label, timeout=15):
@@ -149,8 +159,10 @@ def qualify(native, workspace, legacy=None):
 
     brownfield = [str(native)]
     python_label = "published Python" if legacy else "source Python"
-    for runtime, label in ((python, python_label), (brownfield, "native Rust")):
-        with listener(runtime, root, environment, label) as port:
+    python_listener_env = published_listener_environment(environment) if legacy else environment
+    for runtime, label, listener_env in ((python, python_label, python_listener_env),
+                                         (brownfield, "native Rust", environment)):
+        with listener(runtime, root, listener_env, label) as port:
             assert rpc(port)[0] == 403
             status, info = rpc(port, credential)
             assert status == 200 and info["result"]["store_id"] == initial_id
@@ -179,7 +191,7 @@ def qualify(native, workspace, legacy=None):
     assert library.tracked_history(name="cutover-skill") == [initial]
     assert pending.audit(limit=0)[:len(before_audit)] == before_audit
     assert pending.verify()["ok"]
-    with listener(python, root, environment, f"{python_label} fallback") as port:
+    with listener(python, root, python_listener_env, f"{python_label} fallback") as port:
         assert rpc(port, credential)[0] == 200
         cli(brownfield, "--store", root, "revoke", "fixture-reader")
         assert rpc(port, credential)[0] == 403
