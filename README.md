@@ -67,3 +67,5 @@ Skillstore and its bundled `manage-skills` skill are licensed under the
 their own licenses.
 
 See [release channels](docs/release-channels.md) for native archives, Debian, Homebrew, and the opt-in Rust preview.
+
+<!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
