@@ -194,6 +194,57 @@ def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
             browser.close()
 
 
+def test_browser_empty_catalog_and_named_review_queues(tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    tokens = [(False, add_token(store.root, 'reader')), (True, add_token(store.root, 'reviewer'))]
+    with browser_server(store.root) as url:
+        with api.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+            for reviewer, token in tokens:
+                page = browser.new_page(viewport={'width': 390, 'height': 844})
+                page.set_default_timeout(5000)
+                page.goto(url)
+                api.expect(page.get_by_text(
+                    'Use an agent token to submit and install skills.', exact=False)).to_be_visible()
+                api.expect(page.get_by_text(
+                    'Use a reviewer token to approve catalog releases and agent revisions.', exact=False)).to_be_visible()
+                page.get_by_label('Skillstore access token').fill(token)
+                page.get_by_role('button', name='Connect', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No reviewed skills yet', exact=True)).to_be_visible()
+                api.expect(page.get_by_text(
+                    'Submit a skill package, have a reviewer approve the catalog release, then install the reviewed version into an agent home.',
+                    exact=True)).to_be_visible()
+                api.expect(page.get_by_role('button', name='Clear filters', exact=True)).to_have_count(0)
+                query = page.get_by_label('Name or description')
+                include = page.get_by_label('Include unreviewed')
+                include.check()
+                page.get_by_role('button', name='Apply filters', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No matching skills', exact=True)).to_be_visible()
+                page.get_by_role('button', name='Clear filters', exact=True).click()
+                api.expect(page.get_by_role('heading', name='No reviewed skills yet', exact=True)).to_be_visible()
+                api.expect(query).to_have_value('')
+                api.expect(include).not_to_be_checked()
+                nav = page.get_by_role('navigation', name='Registry sections')
+                for label, section in (
+                    ('Catalog release review', 'administration'),
+                    ('Agent revision review', 'tracked-review'),
+                ):
+                    button = nav.get_by_role('button', name=label, exact=True)
+                    if reviewer:
+                        api.expect(button).to_be_visible()
+                        button.click()
+                        api.expect(button).to_have_attribute('aria-pressed', 'true')
+                        api.expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
+                        api.expect(nav.get_by_role('button', name='Global catalog', exact=True)).to_have_attribute(
+                            'aria-pressed', 'false')
+                    else:
+                        api.expect(button).to_have_count(0)
+                        api.expect(nav.locator(f'[data-section="{section}"]')).to_be_hidden()
+                page.close()
+            browser.close()
+
+
 def test_browser_review_and_withdraw(tmp_path):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -605,7 +656,7 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             token_field.fill(operator_key)
             connect.click()
             library.click()
-            browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+            browser_api.expect(nav.get_by_role('button', name='Agent revision review', exact=True)).to_have_count(0)
             page.get_by_label('Agent ID', exact=True).fill('browser-agent')
             page.get_by_role('button', name='Open agent library').click()
             page.get_by_role('button', name='Show revisions').click()
@@ -662,12 +713,12 @@ def test_browser_restores_private_revision_as_new(tmp_path):
             connect.click()
             browser_api.expect(nav).to_be_visible()
             browser_api.expect(library).to_have_count(0)
-            browser_api.expect(nav.get_by_role('button', name='Skill review')).to_have_count(0)
+            browser_api.expect(nav.get_by_role('button', name='Agent revision review', exact=True)).to_have_count(0)
             disconnect.click()
 
             token_field.fill(add_token(store.root, 'reviewer'))
             connect.click()
-            nav.get_by_role('button', name='Skill review').click()
+            nav.get_by_role('button', name='Agent revision review', exact=True).click()
             browser_api.expect(library).to_have_count(0)
             ticket = page.locator('article').filter(has=page.get_by_role('heading', name='sample-skill 2.0.0'))
             browser_api.expect(ticket.get_by_text('browser-agent · revision 1 · submitted by browser-agent')).to_be_visible()
