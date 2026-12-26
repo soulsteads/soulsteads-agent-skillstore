@@ -55,15 +55,15 @@ case "${1-}" in
     cat <<'HELP'
 Usage: bash install.sh [--demo | --installed | {--service | --prepare-service} [--installed-cli /path/to/soulsteads-skillstore]]
 
-Install the stable Skillstore CLI on Linux or macOS, without cloning or
-building. No registry is created and no service is started by default.
+Install the stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
+without cloning or building. No registry is created and no service is started by default.
 Requires Python 3.11+, curl, uv, and network access.
 
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
 
 On Linux with systemd user services:
-  --service          Set up a private registry and start the catalog/API.
+  --service          Set up a private registry under ~/.soulsteads/skillstore and start the catalog/API.
   --prepare-service  Set up the same registry and unit without starting it.
   --installed-cli    Reuse the specified trusted stable v0.3.0 launcher
                      (for example from Homebrew) without installing packages.
@@ -97,28 +97,50 @@ esac
 [[ $mode == demo || $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
 version=0.3.0
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
-base=${XDG_DATA_HOME:-"$HOME/.local/share"}
-bin="$HOME/.local/bin"
-[[ $mode == demo || ( $base == /* && $config_home == /* && $bin == /* ) ]] || die 'HOME, XDG_DATA_HOME, and XDG_CONFIG_HOME must be absolute paths.'
+suite="$HOME/.soulsteads"
+bin="$suite/bin"
+[[ $mode == demo || ( $HOME == /* && $config_home == /* ) ]] || die 'HOME and XDG_CONFIG_HOME must be absolute paths.'
+# A shared config/bin directory may exist because another product was
+# installed. Do not follow a link or create files in a shared writable path.
+check_private_directory() {
+  local path=$1 mode
+  [[ ! -L $path ]] || die "Unsafe Skillstore directory: $path"
+  if [[ -e $path ]]; then
+    [[ -d $path && -O $path && $(cd -P -- "$path" && pwd -P) == "$path" ]] ||
+      die "Unsafe Skillstore directory: $path"
+    mode=$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path") ||
+      die "Could not inspect $path"
+    [[ $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 0077) == 0 )) ||
+      die "Use a private Skillstore directory (0700): $path"
+  fi
+}
+if [[ $mode != demo ]]; then
+  [[ -d $HOME && -O $HOME && ! -L $HOME && $(cd -P -- "$HOME" && pwd -P) == "$HOME" ]] ||
+    die 'Use a physical HOME directory owned by your account.'
+  check_private_directory "$suite"
+  check_private_directory "$bin"
+fi
+create_private_directory() {
+  local path=$1
+  check_private_directory "$path"
+  if [[ ! -e $path ]]; then
+    mkdir -m 700 -- "$path" || die "Could not create $path"
+  fi
+  check_private_directory "$path"
+}
 unit="$config_home/systemd/user/soulsteads-agent-skillstore.service"
-work="$base/soulsteads-agent-skillstore"
+work="$suite/skillstore"
 cli="$work/venv/bin/soulsteads-skillstore"
 registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
 
-# The previous default installer published a versioned CLI outside the service
-# state directory. Check that exact installation, not an arbitrary PATH entry.
-versioned_cli="$base/soulsteads-agent-skillstore-cli/stable-v$version/venv/bin/soulsteads-skillstore"
-if [[ $service == true && -z $installed_cli && ( -e $versioned_cli || -L $versioned_cli ) ]]; then
-  cli=$versioned_cli
-fi
 reuse=false
-if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work || $cli == "$versioned_cli" ) ]]; then
+if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
   [[ $service == true && ! -L $work ]] ||
     die "Refusing to reuse $work; existing files were not changed."
   if [[ -e $work ]]; then
-    [[ -d $work && -O $work ]] || die "Refusing to reuse unowned or invalid directory $work."
+    check_private_directory "$work"
   fi
   if [[ -n $installed_cli ]]; then
     [[ $installed_cli == /* ]] || die 'Supply an absolute --installed-cli path.'
@@ -204,7 +226,7 @@ fi
 
 if [[ $reuse == true ]]; then
   if [[ ! -d $work ]]; then
-    mkdir -p -- "$base"
+    create_private_directory "$suite"
     mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
   fi
 else
@@ -233,7 +255,7 @@ PY
   if [[ $mode == demo ]]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
   else
-    mkdir -p -- "$base"
+    create_private_directory "$suite"
     mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
     printf 'Private Skillstore directory: %s\n' "$work"
   fi
@@ -248,7 +270,7 @@ PY
     run_demo "$cli" "$work" "$mode"
     return 0
   fi
-  mkdir -p -- "$bin"
+  create_private_directory "$bin"
   ln -s "$cli" "$bin/soulsteads-skillstore"
   ln -s "$work/venv/bin/skillstore" "$bin/skillstore"
 fi

@@ -11,7 +11,7 @@ On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, 
 ```
 
 This installs the checksum-pinned stable v0.3.0 CLI in your private data
-directory and links both command names into `~/.local/bin`. If that directory
+directory and links both command names into `~/.soulsteads/bin`. If that directory
 isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
 packages, see the [release guide](release-channels.md).
@@ -32,8 +32,7 @@ run from a login session with systemd user services:
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
 ```
 
-If the Bash installer already installed the stable CLI (including in the previous
-versioned location), this reuses it without downloading packages or creating
+If the Bash installer already installed the stable CLI (under the new private directory), this reuses it without downloading packages or creating
 another environment. The installer prints the new registry's address
 (`http://127.0.0.1:8765/`) and separate
 mode-0600 agent and reviewer token files. Open the URL on the same computer,
@@ -52,8 +51,9 @@ without a service manager, or on macOS, follow the
 [private registry guide](usage.md#shared-registries) and optional
 [macOS service steps](usage.md#macos-launchd).
 
-The Bash installation keeps state in
-`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-agent-skillstore`.
+The new Bash installation keeps private registry configuration, token files and
+user state under `~/.soulsteads/skillstore/`. This is a new default; previous
+installation paths are not searched, moved or migrated. Existing files are left untouched.
 Stop a Linux user service with
 `systemctl --user disable --now soulsteads-agent-skillstore.service`.
 For remote access, first set up [private access](usage.md#connect-from-another-machine).
