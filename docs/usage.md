@@ -113,10 +113,15 @@ systemctl --user enable --now soulsteads-agent-skillstore.service
 
 For a system listener, use a dedicated pre-existing non-root account. The unit
 is installed under the fixed root-protected `/etc/systemd/system/` directory;
-the registry directory must already be accessible to the selected account:
+the registry directory must already be accessible to the selected account.
+The registry currently combines its private metadata (including registry ID
+and reviewer policy) with content and audit state; keep the system registry
+under `/var/lib/soulsteads/skillstore/registry`, not /etc. System-wide
+separation into `/etc/soulsteads/skillstore` remains a distinct change; the
+Debian package is CLI-only and does not create or start a registry:
 
 ```sh
-sudo soulsteads-skillstore --store /var/lib/soulsteads-agent-skillstore/registry \
+sudo soulsteads-skillstore --store /var/lib/soulsteads/skillstore/registry \
   service install --system --run-as skillstore
 sudo systemctl daemon-reload
 sudo systemctl enable --now soulsteads-agent-skillstore.service

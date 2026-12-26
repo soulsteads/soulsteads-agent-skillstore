@@ -30,7 +30,7 @@ ln -s "$actual" "$launcher"
 # Explicit setup should only need these host tools, never uv or another
 # download. For prepare-only, even a systemctl read is a regression.
 bash_path=$(command -v bash)
-for tool in uname readlink mkdir; do
+for tool in uname readlink mkdir stat; do
   ln -s "$(command -v "$tool")" "$fixture/install-path/$tool"
 done
 for tool in curl systemctl; do
@@ -65,11 +65,11 @@ test ! -e "$SKILLSTORE_TOOL_WITNESS"
 
 invoke "$launcher" > "$fixture/install.log"
 grep -qF "Reusing installed Skillstore CLI: $actual" "$fixture/install.log"
-state="$XDG_DATA_HOME/soulsteads-agent-skillstore"
+state="$HOME/.soulsteads/skillstore"
 unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
 test ! -e "$SKILLSTORE_TOOL_WITNESS"
 test ! -e "$state/venv"
-test ! -e "$HOME/.local/bin"
+test ! -e "$HOME/.soulsteads/bin"
 for role in local-agent local-reviewer; do
   test "$(stat -c '%a' "$state/$role.token")" = 600
 done

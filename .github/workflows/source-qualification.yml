@@ -57,10 +57,10 @@ jobs:
           curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 \
             "https://raw.githubusercontent.com/$QUICKSTART_REPO/$QUICKSTART_REF/install.sh" | bash
           test "$((SECONDS - started))" -lt 300
-          work="$XDG_DATA_HOME/soulsteads-agent-skillstore"
+          work="$HOME/.soulsteads/skillstore"
           unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
-          "$HOME/.local/bin/soulsteads-skillstore" --help >/dev/null
-          "$HOME/.local/bin/skillstore" --help >/dev/null
+          "$HOME/.soulsteads/bin/soulsteads-skillstore" --help >/dev/null
+          "$HOME/.soulsteads/bin/skillstore" --help >/dev/null
           test ! -e "$unit"
           test ! -e "$work/registry"
           test ! -e "$SYSTEMCTL_MARKER"
