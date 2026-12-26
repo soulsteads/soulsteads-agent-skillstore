@@ -173,11 +173,11 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
   operator can select an agent library. Save a package as a new private revision,
   inspect or download older revisions, restore an older revision as a new one,
   or submit a specific revision for review.
-- **Skill review:** An authorized human reviewer can read, download, and
+- **Agent revision review:** An authorized human reviewer can read, download, and
   decide the submitted snapshot, including a first submission. The
   instruction view reads the exact pinned package. The agent's other
   private revisions stay outside this view.
-- **Administration:** Reviewers can work through pending catalog releases, open
+- **Catalog release review:** Reviewers can work through pending catalog releases, open
   proposals, and submitted agent revisions in one queue. Use **Load more agent
   submissions** to continue through the queue. Search and counts cover only
   loaded agent submissions until the last page. Reviewers can also verify

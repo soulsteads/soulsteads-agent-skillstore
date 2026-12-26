@@ -143,7 +143,7 @@ def test_browser_first_pending_and_reviewed_instructions(stored, width):
 
         page.on("request", record)
         connect(page, url, tokens["reviewer"])
-        page.get_by_role("button", name="Skill review", exact=True).click()
+        page.get_by_role("button", name="Agent revision review", exact=True).click()
         page.get_by_role("button", name="Open agent review", exact=True).click()
         dialog = page.get_by_role("dialog")
         api.expect(dialog.get_by_text("No reviewed global release exists for this skill.")).to_be_visible()

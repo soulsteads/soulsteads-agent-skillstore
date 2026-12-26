@@ -67,7 +67,7 @@ def test_decided_submission_is_read_only_in_review_dialog(tmp_path):
 
     def check(page, api, browser, server):
         connect(page, reviewer)
-        page.get_by_role('button', name='Skill review').click()
+        page.get_by_role('button', name='Agent revision review', exact=True).click()
         AgentLibrary(store, {'actor': 'reviewer', 'kind': 'human', 'authenticated': True}).tracked_decide(
             ticket['id'], 'reject', 'Already assessed')
         page.get_by_role('button', name='Open agent review').click()
@@ -89,7 +89,7 @@ def test_admin_release_shortcut_targets_exact_version(tmp_path):
 
     def check(page, api, browser, server):
         connect(page, reviewer)
-        page.get_by_role('button', name='Administration').click()
+        page.get_by_role('button', name='Catalog release review', exact=True).click()
         page.get_by_role('button', name='Open release review').click()
         api.expect(page.locator('#detail-content [data-review-target="true"]')).to_be_visible()
         api.expect(page.locator('#detail-content [data-review-target="true"] h4')).to_have_text('1.1.0 · pending')
@@ -139,7 +139,7 @@ def test_latest_release_inspection_response_wins(tmp_path):
     run_browser(store, check)
 
 
-@pytest.mark.parametrize('queue_view', ['Skill review', 'Administration'])
+@pytest.mark.parametrize('queue_view', ['Agent revision review', 'Catalog release review'])
 def test_decision_success_survives_queue_read_failure_and_retries_without_writing(tmp_path, queue_view):
     import base64
     from skillstore.agent_library import AgentLibrary
@@ -151,7 +151,7 @@ def test_decision_success_survives_queue_read_failure_and_retries_without_writin
 
     def check(page, api, browser, server):
         connect(page, reviewer)
-        page.get_by_role('button', name=queue_view).click()
+        page.get_by_role('button', name=queue_view, exact=True).click()
         requests = {'decision': 0, 'queue': 0}
         def fail_queue(route):
             body = route.request.post_data_json
@@ -196,7 +196,7 @@ def test_empty_added_file_is_named_in_review_comparison(tmp_path):
 
     def check(page, api, browser, server):
         connect(page, reviewer)
-        page.get_by_role('button', name='Skill review').click()
+        page.get_by_role('button', name='Agent revision review', exact=True).click()
         page.get_by_role('button', name='Open agent review').click()
         api.expect(page.locator('#detail-content pre').last).to_contain_text('Added file: py.typed')
         api.expect(page.locator('#detail-content')).not_to_contain_text('No content changes.')
