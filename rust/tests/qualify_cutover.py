@@ -7,12 +7,12 @@ from http.client import HTTPConnection
 import json
 import os
 import re
-import select
 import sys
 from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
@@ -22,25 +22,64 @@ from skillstore.agent_library import AgentLibrary
 from skillstore.store import LocalStore
 
 
+# Both implementations announce the actual ephemeral listener on stderr. Read
+# a private, bounded transcript using independent offsets instead of combining
+# select() with a buffered pipe read. This also drains diagnostics during RPCs.
+LISTENER_BANNER = re.compile(
+    rb"(?:^|\n)(?:skillstore serving [^\r\n]+ on |Skillstore Rust listening on )"
+    rb"http://127\.0\.0\.1:(\d+)\r?\n"
+)
+MAX_STARTUP_LOG = 64 * 1024
+
+
+def await_listener(child, transcript, label, timeout=15):
+    deadline = time.monotonic() + timeout
+    while True:
+        # pread does not change the file offset shared with the child's stderr.
+        captured = os.pread(transcript.fileno(), MAX_STARTUP_LOG + 1, 0)
+        if len(captured) > MAX_STARTUP_LOG:
+            raise AssertionError(f"{label} startup diagnostic exceeded its bound")
+        exit_code = child.poll()
+        if exit_code is not None:
+            raise AssertionError(f"{label} listener exited before readiness (status {exit_code}; "
+                                 f"{len(captured)} stderr bytes)")
+        match = LISTENER_BANNER.search(captured)
+        if match:
+            port = int(match[1])
+            assert 0 < port <= 65535, f"{label} announced an invalid loopback port"
+            return port
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            # Never print potentially sensitive contents. Distinguish a live
+            # process without a banner from early exit or an unexpected line.
+            raise AssertionError(f"{label} listener did not announce a loopback port "
+                                 f"within {timeout}s (still running; {len(captured)} stderr bytes)")
+        time.sleep(min(0.05, remaining))
+
+
 @contextmanager
-def listener(runtime, registry, environment):
-    with subprocess.Popen(
-        [*runtime, "--store", registry, "serve", "--host", "127.0.0.1", "--port", "0", "--private-read"],
-        env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+def listener_process(command, environment, label, timeout=15):
+    with tempfile.TemporaryFile() as transcript, subprocess.Popen(
+        command, env=environment, stdout=subprocess.DEVNULL, stderr=transcript,
     ) as child:
         try:
-            assert select.select([child.stderr], [], [], 15)[0], "registry listener did not start"
-            match = re.search(r"http://127\.0\.0\.1:(\d+)\n$", child.stderr.readline())
-            assert match, "registry listener did not announce a loopback port"
-            yield int(match[1])
+            yield child, await_listener(child, transcript, label, timeout)
         finally:
-            child.terminate()
+            if child.poll() is None:
+                child.terminate()
             try:
-                child.communicate(timeout=5)
+                child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 child.kill()
-                child.communicate(timeout=5)
+                child.wait(timeout=5)
                 raise
+
+
+@contextmanager
+def listener(runtime, registry, environment, label):
+    command = [*runtime, "--store", registry, "serve", "--host", "127.0.0.1", "--port", "0", "--private-read"]
+    with listener_process(command, environment, label) as (_, port):
+        yield port
 
 
 def rpc(port, token=None):
@@ -64,7 +103,8 @@ def qualify(native, workspace, legacy=None):
     home = workspace / "home"
     for directory in (source, target.parent, home):
         directory.mkdir(mode=0o700)
-    environment = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1"}
+    environment = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONNOUSERSITE": "1",
+                   "PYTHONUNBUFFERED": "1", "TMPDIR": str(workspace)}
     if legacy is None:
         environment["PYTHONPATH"] = str(REPO / "src")
 
@@ -108,8 +148,9 @@ def qualify(native, workspace, legacy=None):
     assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
 
     brownfield = [str(native)]
-    for runtime in (python, brownfield):
-        with listener(runtime, root, environment) as port:
+    python_label = "published Python" if legacy else "source Python"
+    for runtime, label in ((python, python_label), (brownfield, "native Rust")):
+        with listener(runtime, root, environment, label) as port:
             assert rpc(port)[0] == 403
             status, info = rpc(port, credential)
             assert status == 200 and info["result"]["store_id"] == initial_id
@@ -138,7 +179,7 @@ def qualify(native, workspace, legacy=None):
     assert library.tracked_history(name="cutover-skill") == [initial]
     assert pending.audit(limit=0)[:len(before_audit)] == before_audit
     assert pending.verify()["ok"]
-    with listener(python, root, environment) as port:
+    with listener(python, root, environment, f"{python_label} fallback") as port:
         assert rpc(port, credential)[0] == 200
         cli(brownfield, "--store", root, "revoke", "fixture-reader")
         assert rpc(port, credential)[0] == 403
