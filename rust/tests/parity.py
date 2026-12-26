@@ -1244,12 +1244,13 @@ def rust_submit_recovery_parity(driver: Path) -> None:
         original_sync = LocalStore._sync_submission_root
         original_open_parent = LocalStore._open_version_parent
 
-        for boundary in ("journal", "receipt", "publish-source", "rust-admission"):
+        for boundary in ("journal", "receipt", "publish-source", "rust-admission", "large-metadata"):
             root = base / boundary
             registry = LocalStore.init(root, ["reviewer"])
+            changelog = "x" * (4 * 1024 * 1024 + 1) if boundary == "large-metadata" else ""
 
             def intercept_sync(store, phase):
-                if boundary == phase:
+                if boundary == phase or (boundary == "large-metadata" and phase == "journal"):
                     raise OSError("fixture interrupted before parent sync")
                 return original_sync(store, phase)
 
@@ -1267,15 +1268,21 @@ def rust_submit_recovery_parity(driver: Path) -> None:
                     ):
                         registry.submit(archive.read_bytes(), "1.0.0", make_actor("Zoë"), {
                             "uri": "https://example.org/skills.git", "revision": "synthetic-fixture",
-                        })
+                        }, changelog=changelog)
                 except OSError as error:
                     assert "fixture interrupted" in str(error)
                 else:
                     raise AssertionError(f"submission did not stop at {boundary}")
             journal_path = root / ".transaction.json"
-            event = json.loads(journal_path.read_bytes())["event_id"]
+            intent = json.loads(journal_path.read_bytes())
+            event = intent["event_id"]
+            if boundary == "large-metadata":
+                staged = (root / intent["stage"] / "release.json").read_bytes()
+                assert len(staged) > 4 * 1024 * 1024
             record = json.loads(call(driver, "recover-submit-fixture", str(root)))
-            assert record["status"] == "pending"
+            assert record["status"] == "pending" and record["changelog"] == changelog
+            if boundary == "large-metadata":
+                assert (root / "skills/demo/versions/1.0.0/release.json").read_bytes() == staged
             assert not journal_path.exists() and not list(root.glob(".submit-*"))
             assert json.loads(call(driver, "recover-submit-fixture", str(root))) is None
             py = LocalStore(root)
