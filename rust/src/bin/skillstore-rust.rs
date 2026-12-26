@@ -1227,7 +1227,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         }
         "service" => {
             use skillstore_port::service::{self, Scope};
-            let options = Options::parse(args, &["run-as"], &["user", "system", "dry-run"])?;
+            let options = Options::parse(
+                args,
+                &["run-as", "listener-config"],
+                &["user", "system", "dry-run"],
+            )?;
             options.arity(1, 1)?;
             if options.positionals[0] != "install"
                 || (options.get("user").is_some() && options.get("system").is_some())
@@ -1243,11 +1247,16 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             };
             let executable = service::invoked_executable(&env::args().next().unwrap_or_default())
                 .map_err(|err| Failure::usage(err.to_string()))?;
-            let store = global.store()?;
+            let store = service::select_registry(
+                global.store.as_deref(),
+                scope,
+                options.get("listener-config").map(std::path::Path::new),
+            )
+            .map_err(|err| Failure::usage(err.to_string()))?;
             let config_home = env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
             let dry_run = options.get("dry-run").is_some();
             let plan = service::install(
-                Some(std::path::Path::new(store)),
+                store.as_deref().map(std::path::Path::new),
                 scope,
                 options.get("run-as"),
                 &executable,
