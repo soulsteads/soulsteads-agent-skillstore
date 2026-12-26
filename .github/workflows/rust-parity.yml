@@ -110,6 +110,7 @@ jobs:
           )
           python -m venv "$scratch/legacy"
           "$scratch/legacy/bin/python" -m pip install 'PyYAML==6.0.3' "$scratch/$wheel"
+          TMPDIR="$scratch" python -B rust/tests/test_cutover_listener.py
           TMPDIR="$scratch" python -B rust/tests/qualify_cutover.py \
             --skillstore "$bin" --legacy "$scratch/legacy/bin/skillstore"
       - name: Run existing management journeys against the native service in Chromium
