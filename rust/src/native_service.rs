@@ -235,7 +235,7 @@ pub fn serve_mcp(
     enable_skills: bool,
 ) -> Result<(), Box<dyn Error>> {
     use crate::{
-        mcp_http_rpc::CallError,
+        mcp_http_rpc::{CallError, SkillsDispatcher},
         mcp_http_transport::{Authorizer, Dispatcher, McpHttpServer},
         registry::RegistryError,
     };
@@ -244,13 +244,13 @@ pub fn serve_mcp(
     crate::recovery::open(&root)?;
     let catalog_root = root.clone();
     let skills_root = root.clone();
-    let skills: Option<Arc<Dispatcher>> = enable_skills.then(|| {
+    let skills: Option<Arc<SkillsDispatcher>> = enable_skills.then(|| {
         Arc::new(
             move |method: &str, params: &serde_json::Map<String, serde_json::Value>| {
                 let registry = Registry::open(&skills_root).map_err(|_| CallError::Unavailable)?;
                 crate::mcp_skills::call(&registry, method, params)
             },
-        ) as Arc<Dispatcher>
+        ) as Arc<SkillsDispatcher>
     });
     let authorize: Arc<Authorizer> = Arc::new(move |bearer| {
         crate::access_tokens::authenticate(&root, Some(&format!("Bearer {bearer}")))

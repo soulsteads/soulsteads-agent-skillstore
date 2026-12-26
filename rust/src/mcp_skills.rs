@@ -20,9 +20,9 @@ use yaml_rust2::{
 };
 
 const PREFIX: &str = "skill://versions/";
-const PAGE_SIZE: usize = 8;
+pub(crate) const PAGE_SIZE: usize = 8;
 const RESOURCE_PAGE: usize = 4;
-const MAX_ENTRY: usize = 256 * 1024;
+pub(crate) const MAX_ENTRY: usize = 256 * 1024;
 const MAX_SKILL: usize = 16 * 1024 * 1024;
 const YAML_TAG: &str = "tag:yaml.org,2002:";
 
@@ -225,8 +225,8 @@ enum CoreValue {
     Scalar(Value),
     Array(Vec<CoreValue>),
     Object(BTreeMap<String, CoreValue>),
-    // Resource methods validate the JSON size without serializing frontmatter.
-    LargeInteger { json_size: usize },
+    // Validated decimal token, kept out of the generic JSON number decoder.
+    LargeInteger(String),
 }
 
 impl CoreValue {
@@ -251,20 +251,50 @@ impl CoreValue {
                         .map(|(key, val)| ascii_string_size(key) + 2 + val.json_size())
                         .sum::<usize>()
             }
-            Self::LargeInteger { json_size } => *json_size,
+            Self::LargeInteger(raw) => raw.len(),
         }
     }
 
-    fn into_json(self) -> Result<Value, ()> {
+    fn write_exact(&self, out: &mut Vec<u8>) -> serde_json::Result<()> {
         match self {
-            Self::Scalar(value) => Ok(value),
-            Self::Array(items) => items.into_iter().map(Self::into_json).collect(),
+            Self::Scalar(value) => serde_json::to_writer(out, value)?,
+            Self::LargeInteger(decimal) => out.extend_from_slice(decimal.as_bytes()),
+            Self::Array(items) => {
+                out.push(b'[');
+                for (index, item) in items.iter().enumerate() {
+                    if index != 0 {
+                        out.push(b',');
+                    }
+                    item.write_exact(out)?;
+                }
+                out.push(b']');
+            }
+            Self::Object(fields) => {
+                out.push(b'{');
+                for (index, (name, value)) in fields.iter().enumerate() {
+                    if index != 0 {
+                        out.push(b',');
+                    }
+                    serde_json::to_writer(&mut *out, name)?;
+                    out.push(b':');
+                    value.write_exact(out)?;
+                }
+                out.push(b'}');
+            }
+        }
+        Ok(())
+    }
+
+    fn to_json(&self) -> Result<Value, ()> {
+        match self {
+            Self::Scalar(value) => Ok(value.clone()),
+            Self::Array(items) => items.iter().map(Self::to_json).collect(),
             Self::Object(map) => map
-                .into_iter()
-                .map(|(key, val)| Ok((key, val.into_json()?)))
+                .iter()
+                .map(|(key, val)| Ok((key.clone(), val.to_json()?)))
                 .collect::<Result<Map<_, _>, _>>()
                 .map(Value::Object),
-            Self::LargeInteger { .. } => Err(()),
+            Self::LargeInteger(_) => Err(()),
         }
     }
 }
@@ -296,7 +326,7 @@ fn tag_name(tag: Option<&Tag>) -> Result<Option<&str>, ()> {
 // Core implicit inference happens before this call. Explicit !!int also uses
 // Python's integer constructor, where underscores between digits are accepted
 // (and one underscore immediately after a radix prefix is permitted).
-fn integer(text: &str, projection: Projection) -> Result<CoreValue, ()> {
+fn integer(text: &str) -> Result<CoreValue, ()> {
     fn digits(raw: &str, radix: u32) -> Result<String, ()> {
         let mut normalized = String::with_capacity(raw.len());
         for part in raw.split('_') {
@@ -339,21 +369,19 @@ fn integer(text: &str, projection: Projection) -> Result<CoreValue, ()> {
     } else {
         u64::from_str_radix(&value, radix).map(Value::from)
     };
-    match bounded {
-        Ok(value) => return Ok(CoreValue::Scalar(value)),
-        Err(_) if matches!(projection, Projection::Skills) => return Err(()),
-        Err(_) => {}
+    if let Ok(value) = bounded {
+        return Ok(CoreValue::Scalar(value));
     }
 
     // The portable default JSON encoder limits integers to 4300 decimal
     // digits. Bound the radix conversion before allocating the decimal form.
     const MAX_DECIMAL_DIGITS: usize = 4300;
     const MAX_RADIX_DIGITS: usize = 5000;
-    let len = if radix == 10 {
+    let mut decimal = if radix == 10 {
         if value.len() > MAX_DECIMAL_DIGITS {
             return Err(());
         }
-        value.trim_start_matches('0').len()
+        value.trim_start_matches('0').to_owned()
     } else {
         let digits = value.trim_start_matches('0');
         if digits.len() > MAX_RADIX_DIGITS {
@@ -362,22 +390,17 @@ fn integer(text: &str, projection: Projection) -> Result<CoreValue, ()> {
         BigUint::parse_bytes(digits.as_bytes(), radix)
             .ok_or(())?
             .to_str_radix(10)
-            .len()
     };
-    if len > MAX_DECIMAL_DIGITS {
+    if decimal.is_empty() || decimal.len() > MAX_DECIMAL_DIGITS {
         return Err(());
     }
-    Ok(CoreValue::LargeInteger {
-        json_size: len + usize::from(negative),
-    })
+    if negative {
+        decimal.insert(0, '-');
+    }
+    Ok(CoreValue::LargeInteger(decimal))
 }
 
-fn scalar(
-    text: String,
-    style: TScalarStyle,
-    tag: Option<&Tag>,
-    projection: Projection,
-) -> Result<CoreValue, ()> {
+fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<CoreValue, ()> {
     let explicit = tag_name(tag)?;
     let infer = matches!(style, TScalarStyle::Plain)
         || tag.is_some_and(|t| t.handle.is_empty() && t.suffix == "!");
@@ -407,7 +430,7 @@ fn scalar(
             "false" | "no" | "off" => Ok(false.into()),
             _ => Err(()),
         },
-        "int" => return integer(&text, projection),
+        "int" => return integer(&text),
         "float" => {
             // Python's allow_nan=False rejects all non-finite Core spellings.
             let parsed = crate::frontmatter::parse_float(&text).ok_or(())?;
@@ -424,7 +447,6 @@ struct Core<'a> {
     parser: Parser<std::str::Chars<'a>>,
     anchors: HashMap<usize, CoreValue>,
     budget: usize,
-    projection: Projection,
 }
 
 impl Core<'_> {
@@ -474,7 +496,7 @@ impl Core<'_> {
                 return self.anchors.get(&id).cloned().ok_or(());
             }
             Event::Scalar(value, style, anchor, tag) => {
-                (scalar(value, style, tag.as_ref(), self.projection)?, anchor)
+                (scalar(value, style, tag.as_ref())?, anchor)
             }
             Event::SequenceStart(anchor, tag)
                 if matches!(tag_name(tag.as_ref())?, Some("omap" | "pairs")) =>
@@ -524,7 +546,7 @@ impl Core<'_> {
     }
 }
 
-fn core_frontmatter(data: &[u8], projection: Projection) -> Result<CoreValue, ()> {
+fn core_frontmatter(data: &[u8]) -> Result<CoreValue, ()> {
     let text = std::str::from_utf8(data)
         .map_err(|_| ())?
         .trim_start_matches('\u{feff}');
@@ -565,7 +587,6 @@ fn core_frontmatter(data: &[u8], projection: Projection) -> Result<CoreValue, ()
         parser: Parser::new_from_str(&yaml),
         anchors: HashMap::new(),
         budget: 2 * MAX_ENTRY,
-        projection,
     };
     if !matches!(core.next()?, Event::StreamStart) || !matches!(core.next()?, Event::DocumentStart)
     {
@@ -584,6 +605,7 @@ fn core_frontmatter(data: &[u8], projection: Projection) -> Result<CoreValue, ()
 
 struct Loaded {
     entry: Value,
+    exact_frontmatter: Option<Vec<u8>>,
     description: String,
     files: Tree,
     paths: BTreeMap<String, String>,
@@ -613,8 +635,7 @@ fn load(
         return Err(CallError::NotFound);
     }
     let file = files.get("SKILL.md").ok_or(CallError::Unavailable)?;
-    let frontmatter =
-        core_frontmatter(&file.content, projection).map_err(|_| CallError::NotFound)?;
+    let frontmatter = core_frontmatter(&file.content).map_err(|_| CallError::NotFound)?;
     let CoreValue::Object(fields) = &frontmatter else {
         return Err(CallError::NotFound);
     };
@@ -643,11 +664,29 @@ fn load(
     {
         return Err(CallError::NotFound);
     }
-    if matches!(projection, Projection::Skills) {
-        entry["frontmatter"] = frontmatter.into_json().map_err(|_| CallError::NotFound)?;
-    }
+    let exact_frontmatter = if matches!(projection, Projection::Skills) {
+        match frontmatter.to_json() {
+            Ok(fields) => {
+                entry["frontmatter"] = fields;
+                None
+            }
+            Err(()) => {
+                // The SDK uses this subset internally. The HTTP encoder replaces
+                // it with the complete projection before it sends the result.
+                entry["frontmatter"] = json!({"name":name,"description":description});
+                let mut bytes = Vec::with_capacity(frontmatter.json_size());
+                frontmatter
+                    .write_exact(&mut bytes)
+                    .map_err(|_| CallError::Unavailable)?;
+                Some(bytes)
+            }
+        }
+    } else {
+        None
+    };
     Ok(Loaded {
         entry,
+        exact_frontmatter,
         description,
         files,
         paths,
@@ -672,7 +711,25 @@ fn as_text<'a>(object: &'a Value, key: &str) -> Result<&'a str, CallError> {
         .ok_or(CallError::Unavailable)
 }
 
-fn skills_page(source: &impl Source, params: &Map<String, Value>) -> Result<Value, CallError> {
+pub(crate) type ExactFrontmatter = BTreeMap<String, Vec<u8>>;
+
+impl Loaded {
+    fn skill_entry(self, exact: &mut ExactFrontmatter) -> Result<Value, CallError> {
+        if let Some(raw) = self.exact_frontmatter {
+            let uri = as_text(&self.entry, "uri")?.to_owned();
+            if exact.insert(uri, raw).is_some() {
+                return Err(CallError::Unavailable);
+            }
+        }
+        Ok(self.entry)
+    }
+}
+
+fn skills_page(
+    source: &impl Source,
+    params: &Map<String, Value>,
+    exact: &mut ExactFrontmatter,
+) -> Result<Value, CallError> {
     let cursor = optional_cursor(params, "invalid page cursor")?;
     if cursor.is_some_and(|cursor| !valid_name(cursor)) {
         return Err(usage("invalid page cursor"));
@@ -688,7 +745,7 @@ fn skills_page(source: &impl Source, params: &Map<String, Value>) -> Result<Valu
     let mut entries = Vec::new();
     for &(name, version) in candidates.iter().take(PAGE_SIZE) {
         match load(source, name, version, Projection::Skills) {
-            Ok(skill) => entries.push(skill.entry),
+            Ok(skill) => entries.push(skill.skill_entry(exact)?),
             Err(CallError::NotFound) => {}
             Err(err) => return Err(err),
         }
@@ -763,10 +820,11 @@ fn project(
     source: &impl Source,
     method: &str,
     params: &Map<String, Value>,
+    exact: &mut ExactFrontmatter,
 ) -> Result<Value, CallError> {
     match method {
         "resources/templates/list" => return Ok(json!({"resourceTemplates":[]})),
-        "skills/list" => return skills_page(source, params),
+        "skills/list" => return skills_page(source, params, exact),
         "resources/list" => return resources_page(source, params),
         "skills/get" | "resources/read" => {}
         _ => return Err(usage("unsupported skills method")),
@@ -781,7 +839,7 @@ fn project(
     }
     if method == "skills/get" {
         let skill = load(source, name, version, Projection::Skills)?;
-        return Ok(json!({"skill":skill.entry}));
+        return Ok(json!({"skill":skill.skill_entry(exact)?}));
     }
     let skill = load(source, name, version, Projection::Resources)?;
     let path = skill.paths.get(uri).ok_or(CallError::NotFound)?;
@@ -802,17 +860,27 @@ fn project(
     Ok(json!({"contents":[data]}))
 }
 
-pub fn call(
+pub(crate) fn call(
     registry: &Registry,
     method: &str,
     params: &Map<String, Value>,
-) -> Result<Value, CallError> {
-    project(registry, method, params)
+) -> Result<(Value, ExactFrontmatter), CallError> {
+    let mut exact = ExactFrontmatter::new();
+    let result = project(registry, method, params, &mut exact)?;
+    Ok((result, exact))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project(
+        source: &impl Source,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> Result<Value, CallError> {
+        super::project(source, method, params, &mut ExactFrontmatter::new())
+    }
     use crate::package::File;
 
     const CORE: &[u8] = b"---\nname: scalar-types\ndescription: YAML scalar fixture.\nmetadata: {on: yes, quoted: \"off\", date: 2026-01-01, pinned: \"012\"}\nexample: [true, false, null, 012, 0o12, 0x12, 1e2]\n---\nFixture instructions.\n";
@@ -843,15 +911,15 @@ mod tests {
     }
 
     fn integer(text: &str) -> Result<Value, ()> {
-        super::integer(text, Projection::Skills)?.into_json()
+        super::integer(text)?.to_json()
     }
 
     fn scalar(text: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, ()> {
-        super::scalar(text, style, tag, Projection::Skills)?.into_json()
+        super::scalar(text, style, tag)?.to_json()
     }
 
     fn core_frontmatter(data: &[u8]) -> Result<Value, ()> {
-        super::core_frontmatter(data, Projection::Skills)?.into_json()
+        super::core_frontmatter(data)?.to_json()
     }
 
     #[test]
@@ -1036,14 +1104,15 @@ mod tests {
         let missing = select(&format!("{root}references/missing.md"));
         let large = "name: scalar-types\ndescription: Fixture\nmetadata: [18446744073709551616, -9223372036854775809, 0x10000000000000000]";
         let reviewed = fixture(large, true);
-        assert_eq!(
-            project(&reviewed, "skills/list", &Map::new()).unwrap()["skills"],
-            json!([])
-        );
-        assert!(matches!(
-            project(&reviewed, "skills/get", &skill),
-            Err(CallError::NotFound)
-        ));
+        for (method, params) in [("skills/list", &Map::new()), ("skills/get", &skill)] {
+            let mut exact = ExactFrontmatter::new();
+            super::project(&reviewed, method, params, &mut exact).unwrap();
+            let raw = exact.remove(&format!("{root}SKILL.md")).unwrap();
+            assert!(exact.is_empty());
+            assert!(std::str::from_utf8(&raw)
+                .unwrap()
+                .contains("[18446744073709551616,-9223372036854775809,18446744073709551616]"));
+        }
         let resources = project(&reviewed, "resources/list", &Map::new()).unwrap();
         assert_eq!(resources["resources"].as_array().unwrap().len(), 2);
         assert_eq!(resources["resources"][0]["description"], "Fixture");
