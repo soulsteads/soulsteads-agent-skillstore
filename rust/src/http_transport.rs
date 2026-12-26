@@ -9,11 +9,12 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
     header::{
-        HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING,
+        HeaderValue, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE,
+        SET_COOKIE, TRANSFER_ENCODING,
     },
     server::conn::http1,
     service::service_fn,
-    Method, Request, Response, StatusCode,
+    HeaderMap, Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{json, Map, Value};
@@ -26,6 +27,10 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_HEADER_BYTES: usize = 32 * 1024;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+const BROWSER_PATH: &str = "/v1/browser/";
+const COOKIE_PREFIX: &str = "skillstore_session_";
+const SESSION_HEADER: &str = "x-skillstore-session";
+pub(crate) const BROWSER_SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 
 pub struct RpcRequest {
     pub method: String,
@@ -38,6 +43,31 @@ pub struct RpcError {
     pub status: u16,
     pub payload: Value,
 }
+
+pub(crate) struct BrowserSession {
+    pub selector: String,
+    pub cookie: Option<String>,
+}
+
+pub(crate) enum BrowserRequest {
+    Connect {
+        authorization: String,
+    },
+    Rpc {
+        session: BrowserSession,
+        method: String,
+        params: Map<String, Value>,
+    },
+    Logout(BrowserSession),
+}
+
+pub(crate) enum BrowserReply {
+    Connected { selector: String, cookie: String },
+    Rpc(Value),
+    LoggedOut { selector: String },
+}
+
+type BrowserHandler = dyn Fn(BrowserRequest) -> Result<BrowserReply, RpcError> + Send + Sync;
 
 #[derive(Clone, Copy)]
 pub struct StaticAsset {
@@ -52,6 +82,7 @@ pub struct HttpServer {
     listener: TcpListener,
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
+    browser: Option<Arc<BrowserHandler>>,
 }
 
 impl HttpServer {
@@ -75,6 +106,7 @@ impl HttpServer {
                 json!({"ok":true,"service":"skillstore","version":version,"store_id":store_id}),
             ),
             assets: None,
+            browser: None,
         })
     }
 
@@ -84,6 +116,14 @@ impl HttpServer {
 
     pub fn with_assets(mut self, assets: fn(&str) -> Option<StaticAsset>) -> Self {
         self.assets = Some(assets);
+        self
+    }
+
+    pub(crate) fn with_browser(
+        mut self,
+        handler: impl Fn(BrowserRequest) -> Result<BrowserReply, RpcError> + Send + Sync + 'static,
+    ) -> Self {
+        self.browser = Some(Arc::new(handler));
         self
     }
 
@@ -107,6 +147,7 @@ impl HttpServer {
             let handler = handler.clone();
             let health = self.health.clone();
             let assets = self.assets;
+            let browser = self.browser.clone();
             let dispatch_slots = dispatch_slots.clone();
             tokio::spawn(async move {
                 let service = service_fn(move |request| {
@@ -115,6 +156,7 @@ impl HttpServer {
                         handler.clone(),
                         health.clone(),
                         assets,
+                        browser.clone(),
                         dispatch_slots.clone(),
                     )
                 });
@@ -221,6 +263,7 @@ async fn respond<H>(
     handler: Arc<H>,
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
+    browser: Option<Arc<BrowserHandler>>,
     dispatch_slots: Arc<Semaphore>,
 ) -> Result<Reply, Infallible>
 where
@@ -250,6 +293,13 @@ where
             "unsupported HTTP method",
         ));
     }
+    if let Some(browser) = browser {
+        if request.uri().authority().is_none() {
+            if let Some(action) = BrowserAction::from_path(path) {
+                return Ok(respond_browser(request, action, browser, dispatch_slots).await);
+            }
+        }
+    }
     if path != "/v1/rpc" {
         return Ok(error(
             StatusCode::NOT_FOUND,
@@ -258,27 +308,43 @@ where
         ));
     }
 
+    let auth = request.headers().get(AUTHORIZATION).map(header_text);
+    let (method, params) = match read_rpc(request).await {
+        Ok(envelope) => envelope,
+        Err(response) => return Ok(response),
+    };
+    Ok(run_dispatch(
+        dispatch_slots,
+        move || {
+            handler(RpcRequest {
+                method,
+                params,
+                authorization: auth,
+            })
+        },
+        rpc_reply,
+    )
+    .await)
+}
+
+fn header_text(value: &HeaderValue) -> String {
+    // Preserve header presence even for non-ASCII input; never turn an
+    // unsupported value into an unauthenticated request.
+    value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+async fn read_rpc(request: Request<Incoming>) -> Result<(String, Map<String, Value>), Reply> {
     let mut lengths = request.headers().get_all(CONTENT_LENGTH).iter();
     let length = lengths
         .next()
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<usize>().ok());
     let Some(length) = length.filter(|length| *length > 0 && *length <= MAX_BODY) else {
-        return Ok(body_length_error());
+        return Err(body_length_error());
     };
     if lengths.next().is_some() || request.headers().contains_key(TRANSFER_ENCODING) {
-        return Ok(body_length_error());
+        return Err(body_length_error());
     }
-    let auth = request.headers().get(AUTHORIZATION).map(|value| {
-        // Preserve header presence even for non-ASCII input; never turn an
-        // unsupported value into an unauthenticated request.
-        value
-            .as_bytes()
-            .iter()
-            .copied()
-            .map(char::from)
-            .collect::<String>()
-    });
     let body = match tokio::time::timeout(
         BODY_TIMEOUT,
         Limited::new(request.into_body(), MAX_BODY).collect(),
@@ -286,9 +352,9 @@ where
     .await
     {
         Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(_)) => return Ok(body_syntax_error()),
+        Ok(Err(_)) => return Err(body_syntax_error()),
         Err(_) => {
-            return Ok(error(
+            return Err(error(
                 StatusCode::REQUEST_TIMEOUT,
                 "usage_error",
                 "request body timed out",
@@ -296,28 +362,33 @@ where
         }
     };
     if body.len() != length {
-        return Ok(body_syntax_error());
+        return Err(body_syntax_error());
     }
-    let Some((method, params)) = envelope(&body) else {
-        return Ok(body_syntax_error());
-    };
+    envelope(&body).ok_or_else(body_syntax_error)
+}
+
+fn rpc_reply(result: Value) -> Reply {
+    reply(StatusCode::OK, &json!({"ok":true,"result":result}))
+}
+
+async fn run_dispatch<T: Send + 'static>(
+    dispatch_slots: Arc<Semaphore>,
+    dispatch: impl FnOnce() -> Result<T, RpcError> + Send + 'static,
+    success: impl FnOnce(T) -> Reply,
+) -> Reply {
     // A connection may time out while the caller's blocking work continues.
     // Hold this separate slot until the caller actually returns.
     let permit = dispatch_slots
         .acquire_owned()
         .await
         .expect("server owns dispatcher semaphore");
-    let dispatch = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        handler(RpcRequest {
-            method,
-            params,
-            authorization: auth,
-        })
+        dispatch()
     })
     .await;
-    Ok(match dispatch {
-        Ok(Ok(result)) => reply(StatusCode::OK, &json!({"ok":true,"result":result})),
+    match result {
+        Ok(Ok(result)) => success(result),
         Ok(Err(error)) => match StatusCode::from_u16(error.status) {
             Ok(status) if status.is_client_error() || status.is_server_error() => {
                 reply(status, &error.payload)
@@ -325,7 +396,143 @@ where
             _ => internal_error(),
         },
         Err(_) => internal_error(),
-    })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BrowserAction {
+    Connect,
+    Rpc,
+    Logout,
+}
+
+impl BrowserAction {
+    fn from_path(path: &str) -> Option<Self> {
+        match path.strip_prefix(BROWSER_PATH)? {
+            "session" => Some(Self::Connect),
+            "rpc" => Some(Self::Rpc),
+            "logout" => Some(Self::Logout),
+            _ => None,
+        }
+    }
+}
+
+fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, ()> {
+    let mut values = headers.get_all(name).iter();
+    let value = values
+        .next()
+        .map(|value| value.to_str())
+        .transpose()
+        .map_err(|_| ())?;
+    if values.next().is_some() {
+        return Err(());
+    }
+    Ok(value)
+}
+
+fn browser_value(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn session_cookie(headers: &HeaderMap, selector: &str) -> Option<String> {
+    let name = format!("{COOKIE_PREFIX}{selector}");
+    let mut cookie = None;
+    for header in headers.get_all(COOKIE) {
+        for pair in header.to_str().ok()?.split(';') {
+            if let Some((key, value)) = pair.trim().split_once('=') {
+                if key == name {
+                    if cookie.is_some() || !browser_value(value, 43) {
+                        return None;
+                    }
+                    cookie = Some(value);
+                }
+            }
+        }
+    }
+    cookie.map(str::to_owned)
+}
+
+fn browser_forbidden(message: &str) -> Reply {
+    error(StatusCode::FORBIDDEN, "permission_denied", message)
+}
+
+async fn respond_browser(
+    request: Request<Incoming>,
+    action: BrowserAction,
+    handler: Arc<BrowserHandler>,
+    dispatch_slots: Arc<Semaphore>,
+) -> Reply {
+    let headers = request.headers();
+    // A browser cannot attach this non-simple header cross-origin because this
+    // service does not grant CORS access. Check Fetch Metadata when present.
+    let Ok(Some(selector)) = single_header(headers, SESSION_HEADER) else {
+        return browser_forbidden("this action requires a same-origin browser request");
+    };
+    if selector.is_empty()
+        || !matches!(
+            single_header(headers, "sec-fetch-site"),
+            Ok(None | Some("same-origin"))
+        )
+    {
+        return browser_forbidden("this action requires a same-origin browser request");
+    }
+    let work = if matches!(action, BrowserAction::Connect) {
+        match single_header(headers, AUTHORIZATION.as_str()) {
+            Ok(Some(auth)) if selector == "connect" && !auth.is_empty() => {
+                BrowserRequest::Connect {
+                    authorization: auth.to_owned(),
+                }
+            }
+            _ => return browser_forbidden("an access token is required to connect"),
+        }
+    } else {
+        if !browser_value(selector, 32) {
+            return browser_forbidden("invalid browser session selector");
+        }
+        let session = BrowserSession {
+            selector: selector.to_owned(),
+            cookie: session_cookie(headers, selector),
+        };
+        if matches!(action, BrowserAction::Rpc) {
+            // Neither session expiry nor token/grant authority is checked until
+            // the complete bounded RPC body has been received and parsed.
+            let (method, params) = match read_rpc(request).await {
+                Ok(envelope) => envelope,
+                Err(response) => return response,
+            };
+            BrowserRequest::Rpc {
+                session,
+                method,
+                params,
+            }
+        } else {
+            BrowserRequest::Logout(session)
+        }
+    };
+    run_dispatch(dispatch_slots, move || handler(work), browser_reply).await
+}
+
+fn browser_reply(result: BrowserReply) -> Reply {
+    let (selector, cookie, age, body) = match result {
+        BrowserReply::Connected { selector, cookie } => {
+            let body = json!({"ok": true, "selector": selector});
+            (selector, cookie, BROWSER_SESSION_TTL.as_secs(), body)
+        }
+        BrowserReply::LoggedOut { selector } => (selector, String::new(), 0, json!({"ok":true})),
+        BrowserReply::Rpc(result) => return rpc_reply(result),
+    };
+    let cookie = format!(
+        "{COOKIE_PREFIX}{selector}={cookie}; Path={BROWSER_PATH}; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
+    );
+    let Ok(cookie) = HeaderValue::from_str(&cookie) else {
+        return internal_error();
+    };
+    let mut response = reply(StatusCode::OK, &body);
+    response.headers_mut().insert(SET_COOKIE, cookie);
+    response
 }
 
 #[cfg(test)]

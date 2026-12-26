@@ -7,6 +7,7 @@ Nothing in this module adds Skillstore-specific content to a package.
 
 from __future__ import annotations
 
+import base64
 import difflib
 import gzip
 import hashlib
@@ -282,7 +283,41 @@ def verify_digest(files: dict[str, tuple[bytes, bool]], expected: str, what: str
 # ---------------------------------------------------------------- validation
 
 
-def parse_frontmatter(skill_md: bytes, *, loader=yaml.SafeLoader) -> tuple[dict, str]:
+class _PackageFrontmatterLoader(yaml.SafeLoader):
+    def construct_legacy_binary(self, node):
+        try:
+            encoded = self.construct_scalar(node).encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise yaml.constructor.ConstructorError(
+                None, None, "failed to convert base64 data into ascii", node.start_mark,
+            ) from exc
+
+        # Keep the historical package-reader behavior on every Python version:
+        # ignore non-alphabet ASCII and stop at the first complete padded group.
+        # Do not pass the original malformed spelling to Python's version-specific decoder.
+        symbols = bytearray()
+        pads = 0
+        for byte in encoded:
+            if byte in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/":
+                symbols.append(byte)
+                pads = 0
+            elif byte == ord("=") and (remainder := len(symbols) % 4) >= 2:
+                pads += 1
+                if remainder + pads == 4:
+                    break
+        if (remainder := len(symbols) % 4) and remainder + pads != 4:
+            raise yaml.constructor.ConstructorError(
+                None, None, "failed to decode base64 data", node.start_mark,
+            )
+        return base64.b64decode(symbols + b"=" * pads)
+
+
+_PackageFrontmatterLoader.add_constructor(
+    "tag:yaml.org,2002:binary", _PackageFrontmatterLoader.construct_legacy_binary,
+)
+
+
+def parse_frontmatter(skill_md: bytes, *, loader=_PackageFrontmatterLoader) -> tuple[dict, str]:
     """Return ``(frontmatter, body)``; raises ``ValueError`` with a reason."""
     try:
         text = skill_md.decode("utf-8")

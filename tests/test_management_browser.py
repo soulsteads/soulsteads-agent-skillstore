@@ -1,60 +1,17 @@
 import base64
-from contextlib import contextmanager
 import json
 import os
-from pathlib import Path
 import re
-import selectors
-import subprocess
-import threading
 
 import pytest
 
 from skillstore.agent_library import AgentLibrary
 from skillstore import package as pkg
-from skillstore.server import add_token, make_server
+from skillstore.server import add_token
 from skillstore.store import LocalStore, make_actor
 
 
-@contextmanager
-def browser_server(root):
-    candidate = os.getenv('SKILLSTORE_TEST_NATIVE')
-    if not candidate:
-        with make_server(str(root), require_token_for_read=True, quiet=True) as server:
-            worker = threading.Thread(target=server.serve_forever)
-            worker.start()
-            try:
-                yield f'http://127.0.0.1:{server.server_port}/'
-            finally:
-                server.shutdown()
-                worker.join()
-        return
-
-    binary = Path(candidate).resolve(strict=True)
-    with subprocess.Popen(
-        [str(binary), '--store', str(root.resolve()), 'serve', '--host', '127.0.0.1',
-         '--port', '0', '--private-read'],
-        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-    ) as process:
-        try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(process.stderr, selectors.EVENT_READ)
-                assert selector.select(10), 'native service did not announce its local address'
-                line = process.stderr.readline().strip()
-            address = re.fullmatch(r'Skillstore Rust listening on (http://127\.0\.0\.1:[0-9]+)', line)
-            assert address, f'native service did not start: {line}'
-            yield address.group(1) + '/'
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-
-
-def test_browser_operator_visual_contract(tmp_path):
+def test_browser_operator_visual_contract(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     files = {'SKILL.md': (b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False)}
@@ -123,8 +80,7 @@ def test_browser_operator_visual_contract(tmp_path):
             browser.close()
 
 
-@pytest.mark.skipif(bool(os.getenv('SKILLSTORE_TEST_NATIVE')), reason='browser sessions are supported by the Python service')
-def test_browser_connection_survives_reload_until_disconnect(tmp_path):
+def test_browser_connection_survives_reload_until_disconnect(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = add_token(store.root, 'reviewer')
@@ -144,7 +100,9 @@ def test_browser_connection_survives_reload_until_disconnect(tmp_path):
         assert page.evaluate('document.cookie') == ''
         assert not page.evaluate('value => JSON.stringify(sessionStorage).includes(value)', token)
 
-        page.get_by_role('button', name='Disconnect').click()
+        with page.expect_response(lambda response: response.url.endswith('/v1/browser/logout')) as logout:
+            page.get_by_role('button', name='Disconnect').click()
+        assert logout.value.status == 200
         api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_enabled()
         page.reload()
         api.expect(page.get_by_role('button', name='Connect', exact=True)).to_be_visible()
@@ -153,7 +111,7 @@ def test_browser_connection_survives_reload_until_disconnect(tmp_path):
         browser.close()
 
 
-def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
+def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     for name, approved in [('sample-skill', True), ('pending-skill', False)]:
@@ -194,7 +152,7 @@ def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path):
             browser.close()
 
 
-def test_browser_empty_catalog_and_named_review_queues(tmp_path):
+def test_browser_empty_catalog_and_named_review_queues(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     tokens = [(False, add_token(store.root, 'reader')), (True, add_token(store.root, 'reviewer'))]
@@ -245,7 +203,7 @@ def test_browser_empty_catalog_and_named_review_queues(tmp_path):
             browser.close()
 
 
-def test_browser_review_and_withdraw(tmp_path):
+def test_browser_review_and_withdraw(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     files = {'SKILL.md': (b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False)}
@@ -312,7 +270,7 @@ def test_browser_review_and_withdraw(tmp_path):
 
 
 
-def test_browser_publishes_package_and_proposal_with_review(tmp_path):
+def test_browser_publishes_package_and_proposal_with_review(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     author = add_token(store.root, 'author')
@@ -448,7 +406,7 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path):
     ('submit', 'short-500'), ('submit', 'short-460'),
     ('submit', 'visual-zoom'), ('submit', 'dynamic-height'),
 ])
-def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
+def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = add_token(store.root, 'author')
@@ -627,7 +585,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout):
             browser.close()
 
 
-def test_browser_restores_private_revision_as_new(tmp_path):
+def test_browser_restores_private_revision_as_new(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     agent = AgentLibrary(store, {'actor': 'browser-agent', 'kind': 'agent', 'authenticated': True})
@@ -743,7 +701,7 @@ def test_browser_restores_private_revision_as_new(tmp_path):
 
 
 @pytest.mark.parametrize('phase', ['package-read', 'save-response', 'list-readback'])
-def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase):
+def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     agent = AgentLibrary(store, {'actor': 'browser-agent', 'kind': 'agent', 'authenticated': True})
@@ -825,7 +783,7 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
 
 
 @pytest.mark.parametrize('width', [320, 1440])
-def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width):
+def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     reviewer = add_token(store.root, 'reviewer')
@@ -860,7 +818,7 @@ def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width):
 
 
 
-def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
+def test_browser_improvement_draft_requires_discard_confirmation(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     archive = pkg.pack({'SKILL.md': (
@@ -934,7 +892,7 @@ def test_browser_improvement_draft_requires_discard_confirmation(tmp_path):
             browser.close()
 
 
-def test_browser_review_controls_follow_registry_role(tmp_path):
+def test_browser_review_controls_follow_registry_role(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
 
@@ -996,7 +954,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path):
         assert store.proposal(proposal['id'])['status'] == 'open'
 
 
-def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path):
+def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     proposals = {}
@@ -1066,7 +1024,7 @@ def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path)
             browser.close()
 
 
-def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path):
+def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path, browser_server):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = add_token(store.root, 'author')
