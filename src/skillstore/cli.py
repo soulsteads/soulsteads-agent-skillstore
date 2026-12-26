@@ -166,6 +166,7 @@ def parser():
     scope.add_argument("--user", dest="scope", action="store_const", const="user")
     scope.add_argument("--system", dest="scope", action="store_const", const="system")
     install_service.set_defaults(scope="user")
+    install_service.add_argument("--listener-config", metavar="PATH", help="root-owned system listener manifest (default /etc/soulsteads/skillstore/listener.json when no store is specified)")
     install_service.add_argument("--run-as", metavar="USER", help="required non-root account for --system")
     install_service.add_argument("--dry-run", action="store_true", help="print the unit without writing it")
     q = s.add_parser("serve-mcp", help="serve the reviewed catalog via bearer-authenticated Streamable HTTP on loopback")
@@ -197,8 +198,9 @@ def execute(a):
             return tracking.list_snapshots(a.directory)
         return tracking.restore_snapshot(a.directory, a.snapshot, a.output)
     if c == "service":
-        from .service import install, invoked_executable
-        plan = install(a.store, a.scope, a.run_as, str(invoked_executable(sys.argv[0])), dry_run=a.dry_run)
+        from .service import install, invoked_executable, select_registry
+        store = select_registry(a.store, a.scope, a.listener_config)
+        plan = install(store, a.scope, a.run_as, str(invoked_executable(sys.argv[0])), dry_run=a.dry_run)
         return {"path": str(plan.path), "unit": plan.unit, "scope": a.scope,
                 "dry_run": a.dry_run, "manager_activated": False}
     if c == "mcp" and a.backup_dir is not None and (a.harness, a.scope) != ("hermes", "profile"):

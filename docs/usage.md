@@ -75,7 +75,8 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 ## Background listener
 
 `service install` writes one new service definition for the foreground registry
-listener. It always uses an explicit absolute existing `--store` directory and
+listener. It uses an explicit absolute existing `--store` directory, or the
+operator-provisioned system listener manifest described below, and
 runs `serve --host 127.0.0.1 --port 8765 --private-read`. It does **not**
 initialize, open, or create a registry, put tokens or other secrets in the
 unit, or start the service. Create and administer the registry
@@ -113,11 +114,39 @@ systemctl --user enable --now soulsteads-agent-skillstore.service
 
 For a system listener, use a dedicated pre-existing non-root account. The unit
 is installed under the fixed root-protected `/etc/systemd/system/` directory;
-the registry directory must already be accessible to the selected account:
+the registry directory must already be accessible to the selected account.
+Create and initialize the registry as that account under
+`/var/lib/soulsteads/skillstore/registry`, not in `/etc`. As administrator,
+provision `/etc/soulsteads/skillstore/listener.json` as a root-owned regular file
+(mode 0600 is sufficient; its parent directories must be root-owned and not
+group/world writable). A shared system ancestor can use mode 0711. On Linux,
+an ordinary-user dry-run can traverse that ancestor without listing it, provided
+the selected root-owned manifest itself and its product directory grant that
+user read/search access. macOS retains read-only directory admission; if an
+ordinary-user preview cannot open a traverse-only ancestor or read the private
+manifest, use the administrator dry-run below rather than broadening shared
+directories or the manifest:
+
+```json
+{"version": 1, "registry": "/var/lib/soulsteads/skillstore/registry"}
+```
+
+This small manifest is the system service **installation** configuration. It has
+no credentials, accepts only the two keys shown, and is read when rendering the
+unit. Editing it does not alter an already-installed unit: review a fresh
+`--dry-run` and deliberately replace the old unit before reinstalling. The
+registry (including identity, policy, token metadata, skills and audit) remains
+mutable state in the selected registry directory. To use an alternative manifest,
+specify `--listener-config /absolute/path.json` after `service install --system`.
+An explicit `--store` or `SKILLSTORE_STORE` bypasses the default manifest; either
+conflicts with explicit `--listener-config`. The installer creates no manifest,
+registry, account or service activation. The same manifest applies to launchd.
+
+Preview the selected registry and install the unit:
 
 ```sh
-sudo soulsteads-skillstore --store /var/lib/soulsteads-agent-skillstore/registry \
-  service install --system --run-as skillstore
+sudo soulsteads-skillstore service install --system --run-as skillstore --dry-run
+sudo soulsteads-skillstore service install --system --run-as skillstore
 sudo systemctl daemon-reload
 sudo systemctl enable --now soulsteads-agent-skillstore.service
 ```

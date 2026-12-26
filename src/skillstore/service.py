@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import json
 from pathlib import Path
 import plistlib
 import pwd
@@ -42,6 +43,110 @@ def _quoted(value: str) -> str:
         raise UsageError("service arguments must be non-empty printable paths")
     return '"' + (value.replace("\\", "\\\\").replace('"', '\\"')
                    .replace("$", "$$").replace("%", "%%")) + '"'
+
+
+SYSTEM_LISTENER_CONFIG = Path("/etc/soulsteads/skillstore/listener.json")
+_MAX_MANIFEST_BYTES = 4096
+
+
+def _manifest_registry(data: bytes) -> str:
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)
+        if (not isinstance(value, dict) or set(value) != {"version", "registry"}
+                or type(value["version"]) is not int or value["version"] != 1
+                or not isinstance(value["registry"], str)):
+            raise ValueError("invalid manifest")
+        registry = value["registry"]
+        registry.encode("utf-8")
+        if not Path(registry).is_absolute() or any(ord(c) < 32 or ord(c) == 127 for c in registry):
+            raise ValueError("invalid registry")
+        return registry
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise UsageError("listener manifest must be version 1 JSON with only an absolute registry path") from exc
+
+
+def _manifest_dir_flags() -> int:
+    # Linux O_PATH does not require read/list permission on a shared 0711
+    # ancestor. Other systems keep the existing fail-closed read-only open.
+    return getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _open_manifest_directory(name: str, parent: int | None = None) -> int:
+    flags = _manifest_dir_flags()
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        # O_PATH alone does not require target search permission. Relative
+        # dot lookup does; compare retained identity without listing.
+        searched = os.open(".", flags, dir_fd=fd)
+        try:
+            before, after = os.fstat(fd), os.fstat(searched)
+            def identity(info):
+                return (info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode)
+            if identity(before) != identity(after):
+                raise UsageError("listener manifest directory changed during admission")
+        finally:
+            os.close(searched)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_system_manifest(path: Path) -> str:
+    """Read a small administrator-owned regular file through trusted descriptors."""
+    # Darwin's standard /etc is a platform-owned alias, not a caller override.
+    if platform == "darwin" and path == SYSTEM_LISTENER_CONFIG:
+        path = Path("/private/etc/soulsteads/skillstore/listener.json")
+    if not path.is_absolute() or ".." in path.parts or not path.name:
+        raise UsageError("listener manifest must be an absolute path without '..'")
+    fd = None
+    try:
+        fd = _open_manifest_directory("/")
+        root_info = os.fstat(fd)
+        if root_info.st_uid != 0 or root_info.st_mode & 0o022:
+            raise UsageError("listener manifest directories must be root-owned and not group/world writable")
+        for component in path.parts[1:-1]:
+            child = _open_manifest_directory(component, fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise UsageError("listener manifest directories must be root-owned and not group/world writable")
+        file_fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(file_fd, "rb") as manifest:
+            info = os.fstat(manifest.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                    or info.st_mode & 0o022 or info.st_size > _MAX_MANIFEST_BYTES):
+                raise UsageError("listener manifest must be a small root-owned regular file, not group/world writable")
+            data = manifest.read(_MAX_MANIFEST_BYTES + 1)
+            if len(data) > _MAX_MANIFEST_BYTES:
+                raise UsageError("listener manifest exceeds 4096 bytes")
+            return _manifest_registry(data)
+    except OSError as exc:
+        raise UsageError("cannot open root-owned listener manifest; provision it first, use administrator dry-run if required, or use explicit --store") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def select_registry(store: str | None, scope: str, listener_config: str | None) -> str | None:
+    if listener_config is not None:
+        if scope != "system":
+            raise UsageError("--listener-config requires --system")
+        if store is not None:
+            raise UsageError("--listener-config conflicts with --store or SKILLSTORE_STORE")
+        return _read_system_manifest(Path(listener_config))
+    if scope == "system" and store is None:
+        return _read_system_manifest(SYSTEM_LISTENER_CONFIG)
+    return store
 
 
 def _store_path(raw: str | None) -> Path:
