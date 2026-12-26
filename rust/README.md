@@ -103,6 +103,10 @@ Hermes profile and OpenClaw profile/workspace scope, readback of supporting
 files, delayed delivery between helper versions, and authored discovery with
 per-revision review receipts.
 
+Package validation preserves the legacy YAML `!!binary` decoding rules on
+both implementations, even on Python versions with a different base64
+decoder. Use normally padded base64 for portable `!!binary` fields.
+
 ## Intentional differences in the candidate
 
 - Off-loopback HTTP listeners require `--private-read`. To share a registry, use

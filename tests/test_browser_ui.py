@@ -13,7 +13,6 @@ import pytest
 from skillstore import server as registry
 from skillstore.server import Handler
 from skillstore.store import LocalStore, make_actor
-from test_management_browser import browser_server
 
 
 @contextmanager
@@ -56,7 +55,7 @@ def exchange(post, token):
     return {'Cookie': cookie, 'X-Skillstore-Session': data['selector']}
 
 
-def test_browser_session_exchange_authenticates_rpc_only(tmp_path):
+def test_browser_session_exchange_authenticates_rpc_only(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with browser_server(store.root) as url, rpc_client(url) as post:
@@ -66,7 +65,7 @@ def test_browser_session_exchange_authenticates_rpc_only(tmp_path):
         assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 200
 
 
-def test_browser_session_checks_selector_and_fetch_metadata_before_dispatch(tmp_path):
+def test_browser_session_checks_selector_and_fetch_metadata_before_dispatch(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with browser_server(store.root) as url, rpc_client(url) as post:
@@ -88,7 +87,7 @@ def test_browser_session_checks_selector_and_fetch_metadata_before_dispatch(tmp_
         assert post('/v1/browser/rpc', first)[0] == 200
 
 
-def test_browser_session_logout_only_ends_matching_session(tmp_path):
+def test_browser_session_logout_only_ends_matching_session(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', [])
     token = registry.add_token(store.root, 'reader')
     with browser_server(store.root) as url, rpc_client(url) as post:
@@ -104,7 +103,7 @@ def test_browser_session_logout_only_ends_matching_session(tmp_path):
         assert post('/v1/rpc', {'Authorization': f'Bearer {token}'})[0] == 200
 
 
-def test_browser_session_rechecks_grant_and_token(tmp_path):
+def test_browser_session_rechecks_grant_and_token(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with browser_server(store.root) as url, rpc_client(url) as post:
@@ -121,7 +120,7 @@ def test_browser_session_rechecks_grant_and_token(tmp_path):
 
 
 @pytest.mark.skipif(not os.getenv('SKILLSTORE_TEST_NATIVE'), reason='native transport rejects duplicate admission headers')
-def test_native_browser_rejects_ambiguous_admission_headers(tmp_path):
+def test_native_browser_rejects_ambiguous_admission_headers(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with browser_server(store.root) as url, rpc_client(url) as post:
@@ -139,7 +138,7 @@ def test_native_browser_rejects_ambiguous_admission_headers(tmp_path):
 
 
 @pytest.mark.skipif(not os.getenv('SKILLSTORE_TEST_NATIVE'), reason='native transport sends 100 Continue before reading the RPC body')
-def test_native_browser_rpc_rechecks_revocation_after_body_read(tmp_path):
+def test_native_browser_rpc_rechecks_revocation_after_body_read(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with browser_server(store.root) as url, rpc_client(url) as post:

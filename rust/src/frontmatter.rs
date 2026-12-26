@@ -104,9 +104,9 @@ fn binary_scalar(text: &str) -> Result<Vec<u8>, String> {
     if !text.is_ascii() {
         return Err(yaml_error("failed to convert base64 data into ascii"));
     }
-    // PyYAML's safe constructor calls b64decode(validate=False). Existing
-    // valid metadata can contain whitespace or other ignored ASCII. A complete
-    // padded group ends the encoding; incomplete groups still fail.
+    // Match the Python package loader's legacy base64 grammar: ignore
+    // non-alphabet ASCII and stop at the first complete padded group.
+    // Incomplete groups still fail, independent of Python's decoder version.
     let mut symbols = Vec::with_capacity(text.len());
     let mut pads = 0;
     for byte in text.bytes() {
