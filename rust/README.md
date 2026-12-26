@@ -121,15 +121,10 @@ decoder. Use normally padded base64 for portable `!!binary` fields.
   followed. Reads do not replay pending journals. An authenticated HTTP
   submission can finish a known interrupted submit before publishing its own
   release; unknown journals remain untouched.
-- MCP Skills projection has a known integer compatibility limit. It emits
-  integers exactly from `-9223372036854775808` to `18446744073709551615`. Python
-  currently projects larger integers too. Rust does not round or stringify
-  those numbers: a reviewed skill containing one is omitted from
-  `skills/list`, and its Skills lookup is rejected. Quoted numeric strings
-  remain strings. Quote large numeric identifiers if they are meant to be
-  strings. Otherwise eligible reviewed packages with these integers remain
-  discoverable through `resources/list`. `resources/read` returns the original
-  instruction and supporting files. Registry admission uses its own validation.
+- MCP Skills emits large frontmatter integers as exact JSON numbers, within
+  the existing digit and entry-size limits. Quoted numbers stay strings.
+  Clients that decode all JSON numbers as floating point can still lose
+  precision. Registry admission and request parameter validation are unchanged.
 - MCP resource media types use a fixed table covering common text and media
   files, including captions, patches, HEIC and HEIF images, Ogg and AAC
   media, and common archive formats. Python's platform MIME database may

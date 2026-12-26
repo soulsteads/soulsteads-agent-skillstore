@@ -4,7 +4,9 @@
 //! protocol negotiation, dispatch, and response framing belong to rmcp.
 
 pub use crate::mcp_http_rpc::Dispatcher;
-use crate::mcp_http_rpc::{SkillstoreMcp, MAX_BODY};
+use crate::mcp_http_rpc::{SkillsDispatcher, SkillstoreMcp, MAX_BODY};
+use crate::mcp_json_span::{self as json_span, Span};
+use crate::mcp_skills::{ExactFrontmatter, MAX_ENTRY, PAGE_SIZE};
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -17,10 +19,11 @@ use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
 use std::{
+    collections::HashSet,
     convert::Infallible,
     io,
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::Semaphore};
@@ -58,11 +61,11 @@ impl McpHttpServer {
         self.listener.local_addr()
     }
 
-    pub async fn serve(
+    pub(crate) async fn serve(
         self,
         authorize: Arc<Authorizer>,
         catalog: Arc<Dispatcher>,
-        skills: Option<Arc<Dispatcher>>,
+        skills: Option<Arc<SkillsDispatcher>>,
     ) -> io::Result<()> {
         let port = self.local_addr()?.port();
         let jobs = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -120,6 +123,121 @@ impl McpHttpServer {
 }
 
 type ResponseBody = Response<BoxBody<Bytes, Infallible>>;
+
+// Keep the stock SDK's parsing, negotiation, dispatch, and JSON-RPC envelope.
+// The SDK models frontmatter as Value, which cannot carry arbitrary integers
+// without changing JSON decoding throughout the process. Carry only exact
+// outgoing frontmatter out-of-band, tied to this one admitted HTTP request.
+const MAX_SKILLS_RESPONSE: usize = PAGE_SIZE * MAX_ENTRY + 64 * 1024;
+
+#[derive(Clone, Default)]
+pub(crate) struct ExactSkillResponse(Arc<Mutex<Option<ExactProjection>>>);
+
+struct ExactProjection {
+    method: &'static str,
+    entries: ExactFrontmatter,
+}
+
+impl ExactSkillResponse {
+    pub(crate) fn record(&self, method: &'static str, entries: ExactFrontmatter) -> Result<(), ()> {
+        if !matches!(method, "skills/get" | "skills/list") {
+            return Err(());
+        }
+        let mut slot = self.0.lock().map_err(|_| ())?;
+        if slot.is_some() {
+            return Err(());
+        }
+        *slot = Some(ExactProjection { method, entries });
+        Ok(())
+    }
+
+    async fn finish(&self, response: ResponseBody) -> Result<ResponseBody, ()> {
+        let exact = self.0.lock().map_err(|_| ())?.take();
+        let Some(exact) = exact else {
+            return Ok(response);
+        };
+        if !response.status().is_success() {
+            return Ok(response);
+        }
+        let (mut parts, body) = response.into_parts();
+        if parts.status != hyper::StatusCode::OK
+            || single(&parts.headers, "Content-Type") != Some("application/json")
+            || parts.headers.contains_key("Content-Encoding")
+        {
+            return Err(());
+        }
+        let body = Limited::new(body, MAX_SKILLS_RESPONSE)
+            .collect()
+            .await
+            .map_err(|_| ())?
+            .to_bytes();
+        let bytes = exact.encode(&body)?;
+        parts
+            .headers
+            .insert(hyper::header::CONTENT_LENGTH, bytes.len().into());
+        Ok(Response::from_parts(
+            parts,
+            Full::new(Bytes::from(bytes)).boxed(),
+        ))
+    }
+}
+
+impl ExactProjection {
+    fn encode(mut self, body: &[u8]) -> Result<Vec<u8>, ()> {
+        let envelope = json_span::object(body, 0..body.len())?;
+        if envelope.get("jsonrpc").map(|span| &body[span.clone()]) != Some(b"\"2.0\"")
+            || !envelope.contains_key("id")
+        {
+            return Err(());
+        }
+        // A handler can record before SDK result validation runs. If the SDK
+        // declined the result, retain its original JSON-RPC error.
+        if envelope.contains_key("error") && !envelope.contains_key("result") {
+            return Ok(body.to_vec());
+        }
+        let result = json_span::object(body, envelope.get("result").ok_or(())?.clone())?;
+        let entries = match self.method {
+            "skills/get" if self.entries.len() == 1 => vec![result.get("skill").ok_or(())?.clone()],
+            "skills/list" => json_span::array(body, result.get("skills").ok_or(())?.clone())?,
+            _ => return Err(()),
+        };
+        if entries.len() > PAGE_SIZE || envelope.contains_key("error") {
+            return Err(());
+        }
+        let mut seen = HashSet::new();
+        let mut patches: Vec<(Span, Vec<u8>)> = Vec::new();
+        for span in entries {
+            let entry = json_span::object(body, span)?;
+            let uri: String = serde_json::from_slice(&body[entry.get("uri").ok_or(())?.clone()])
+                .map_err(|_| ())?;
+            if let Some(frontmatter) = self.entries.remove(&uri) {
+                let slot = entry.get("frontmatter").ok_or(())?.clone();
+                if body.get(slot.start) != Some(&b'{') {
+                    return Err(());
+                }
+                patches.push((slot, frontmatter));
+            }
+            if !seen.insert(uri) {
+                return Err(());
+            }
+        }
+        if !self.entries.is_empty() {
+            return Err(());
+        }
+        patches.sort_unstable_by_key(|(span, _)| span.start);
+        let mut cursor = 0;
+        let mut bytes = Vec::with_capacity(body.len());
+        for (span, exact) in patches {
+            bytes.extend_from_slice(body.get(cursor..span.start).ok_or(())?);
+            bytes.extend_from_slice(&exact);
+            cursor = span.end;
+        }
+        bytes.extend_from_slice(body.get(cursor..).ok_or(())?);
+        (bytes.len() <= MAX_SKILLS_RESPONSE)
+            .then_some(bytes)
+            .ok_or(())
+    }
+}
 
 fn empty(status: u16, extra: Option<(&str, &str)>) -> ResponseBody {
     let mut response = Response::builder()
@@ -223,10 +341,16 @@ async fn handle(
     }
     // Never expose the bearer to SDK extensions or handlers.
     parts.headers.remove("Authorization");
-    let mut response = callbacks
+    let exact = ExactSkillResponse::default();
+    parts.extensions.insert(exact.clone());
+    let response = callbacks
         .sdk
         .handle(Request::from_parts(parts, Full::new(bytes)))
         .await;
+    let mut response = exact
+        .finish(response)
+        .await
+        .unwrap_or_else(|()| empty(500, None));
     response.headers_mut().insert(
         "Cache-Control",
         hyper::header::HeaderValue::from_static("no-store"),
@@ -237,6 +361,35 @@ async fn handle(
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn exact_frontmatter_is_used_only_for_the_matching_sdk_entry() {
+        let projection = |method| ExactProjection {
+            method,
+            entries: ExactFrontmatter::from([(
+                "skill://exact/SKILL.md".to_owned(),
+                br#"{"metadata":{"count":18446744073709551617}}"#.to_vec(),
+            )]),
+        };
+        let page = br#"{"jsonrpc":"2.0","id":"test-id","result":{"nextCursor":"next","skills":[{"uri":"skill://exact/SKILL.md","frontmatter":{"name":"scaffold"}},{"uri":"skill://ordinary/SKILL.md","frontmatter":{"quoted":"18446744073709551617"}}]}}"#;
+        let bytes = projection("skills/list").encode(page).unwrap();
+        let wire = std::str::from_utf8(&bytes).unwrap();
+        assert!(wire.contains(r#""count":18446744073709551617"#));
+        assert!(wire.contains(r#""quoted":"18446744073709551617""#));
+        assert!(wire.contains(r#""id":"test-id""#) && wire.contains(r#""nextCursor":"next""#));
+        assert!(!wire.contains("scaffold"));
+        assert!(projection("skills/get").encode(page).is_err());
+        let wrong = br#"{"jsonrpc":"2.0","id":1,"result":{"skill":{"uri":"skill://other/SKILL.md","frontmatter":{}}}}"#;
+        assert!(projection("skills/get").encode(wrong).is_err());
+        let duplicate = br#"{"jsonrpc":"2.0","id":1,"result":{"skills":[{"uri":"skill://exact/SKILL.md","frontmatter":{}},{"uri":"skill://exact/SKILL.md","frontmatter":{}}]}}"#;
+        assert!(projection("skills/list").encode(duplicate).is_err());
+        let sdk_error =
+            br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"invalid skill result"}}"#;
+        assert_eq!(
+            projection("skills/get").encode(sdk_error).unwrap(),
+            sdk_error
+        );
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -285,7 +438,7 @@ mod tests {
                 }),
                 Some(Arc::new(|method, _| {
                     assert_eq!(method, "skills/list");
-                    Ok(serde_json::json!({"skills":[]}))
+                    Ok((serde_json::json!({"skills":[]}), ExactFrontmatter::new()))
                 })),
             ));
             let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"skillstore_search"}}"#;

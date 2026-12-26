@@ -12,6 +12,10 @@ use tokio::sync::Semaphore;
 
 pub const MAX_BODY: usize = 64 * 1024;
 pub type Dispatcher = dyn Fn(&str, &Map<String, Value>) -> Result<Value, CallError> + Send + Sync;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type SkillsDispatcher = dyn Fn(&str, &Map<String, Value>) -> Result<(Value, crate::mcp_skills::ExactFrontmatter), CallError>
+    + Send
+    + Sync;
 type Callback<'a> = &'a dyn Fn(&str, &Map<String, Value>) -> Result<Value, CallError>;
 
 #[derive(Debug)]
@@ -158,7 +162,7 @@ fn call_catalog(params: &Map<String, Value>, callback: Callback<'_>) -> Result<V
 pub(crate) struct SkillstoreMcp {
     pub version: Arc<str>,
     pub catalog: Arc<Dispatcher>,
-    pub skills: Option<Arc<Dispatcher>>,
+    pub skills: Option<Arc<SkillsDispatcher>>,
     pub jobs: Arc<Semaphore>,
 }
 
@@ -213,11 +217,24 @@ impl SkillstoreMcp {
         .await
         .map_err(|_| internal())?;
         match result {
-            Ok(mut data) => {
+            Ok((mut data, exact)) => {
                 data["resultType"] = "complete".into();
                 data["ttlMs"] = 0.into();
                 data["cacheScope"] = "private".into();
-                typed(data)
+                let value = typed(data)?;
+                if !exact.is_empty() {
+                    let output = context
+                        .extensions
+                        .get::<hyper::http::request::Parts>()
+                        .and_then(|parts| {
+                            parts
+                                .extensions
+                                .get::<crate::mcp_http_transport::ExactSkillResponse>()
+                        })
+                        .ok_or_else(internal)?;
+                    output.record(method, exact).map_err(|_| internal())?;
+                }
+                Ok(value)
             }
             Err(CallError::NotFound | CallError::NotReviewed | CallError::Usage(_)) => Err(
                 McpError::invalid_params("skill, resource or cursor not available", None),
