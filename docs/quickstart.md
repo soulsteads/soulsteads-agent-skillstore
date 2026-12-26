@@ -131,7 +131,7 @@ agent token from the private file and submit your skill's `.tar.gz` in
 **Global catalog**. Fill in a version and where that exact revision came
 from. This stages the skill for review; it does not install it anywhere.
 
-Disconnect, then connect with the reviewer token. In **Administration**,
+Disconnect, then connect with the reviewer token. In **Catalog release review**,
 open the pending release, read the instructions, and approve or reject
 it. After approval it appears in **Global catalog**, where you can inspect
 and download the reviewed version. Give collaborators their own tokens.
