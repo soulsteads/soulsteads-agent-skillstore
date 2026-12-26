@@ -33,6 +33,11 @@ archives on Linux and macOS. Real MCP clients verify both transports against a
 fresh native registry. Python is a separate test oracle; the native executable
 does not invoke it. CI also runs a disposable Python → Rust → Python rehearsal
 with the published Python `v0.3.0` wheel and the packaged Rust binary.
+The isolated published-Python listener fixture normalizes only the literal
+loopback address's local server name to exclude runner reverse-DNS latency
+from this rehearsal. It does not change the installed wheel, listener binding,
+authenticated RPCs or registry behavior, or certify startup under arbitrary
+name-service delays.
 
 To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
