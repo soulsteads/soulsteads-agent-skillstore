@@ -119,7 +119,13 @@ Create and initialize the registry as that account under
 `/var/lib/soulsteads/skillstore/registry`, not in `/etc`. As administrator,
 provision `/etc/soulsteads/skillstore/listener.json` as a root-owned regular file
 (mode 0600 is sufficient; its parent directories must be root-owned and not
-group/world writable):
+group/world writable). A shared system ancestor can use mode 0711. On Linux,
+an ordinary-user dry-run can traverse that ancestor without listing it, provided
+the selected root-owned manifest itself and its product directory grant that
+user read/search access. macOS retains read-only directory admission; if an
+ordinary-user preview cannot open a traverse-only ancestor or read the private
+manifest, use the administrator dry-run below rather than broadening shared
+directories or the manifest:
 
 ```json
 {"version": 1, "registry": "/var/lib/soulsteads/skillstore/registry"}

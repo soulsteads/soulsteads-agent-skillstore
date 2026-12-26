@@ -86,6 +86,42 @@ fn manifest_registry(data: &[u8]) -> Result<String, ServiceError> {
     Ok(manifest.registry)
 }
 
+// Linux O_PATH permits known-path lookup through a search-only shared
+// ancestor; other systems retain fail-closed read-only directory admission.
+#[cfg(target_os = "linux")]
+const MANIFEST_DIR_ACCESS: OFlags = OFlags::PATH;
+#[cfg(not(target_os = "linux"))]
+const MANIFEST_DIR_ACCESS: OFlags = OFlags::RDONLY;
+const MANIFEST_DIR_FLAGS: OFlags = MANIFEST_DIR_ACCESS
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+fn manifest_open_error(_: Errno) -> ServiceError {
+    ServiceError::Usage(
+        "cannot open root-owned listener manifest; provision it first, use administrator dry-run if required, or use explicit --store",
+    )
+}
+
+fn check_manifest_search(directory: &OwnedFd) -> Result<(), ServiceError> {
+    // O_PATH alone can open a directory without target search permission.
+    let searched = fs::openat(directory, ".", MANIFEST_DIR_FLAGS, Mode::empty())
+        .map_err(manifest_open_error)?;
+    let before = fs::fstat(directory).map_err(manifest_open_error)?;
+    let after = fs::fstat(&searched).map_err(manifest_open_error)?;
+    if before.st_dev != after.st_dev
+        || before.st_ino != after.st_ino
+        || before.st_uid != after.st_uid
+        || before.st_gid != after.st_gid
+        || before.st_mode != after.st_mode
+    {
+        return Err(ServiceError::Usage(
+            "listener manifest directory changed during admission",
+        ));
+    }
+    Ok(())
+}
+
 fn read_system_manifest(path: &Path) -> Result<String, ServiceError> {
     // Darwin's /etc is a system-owned alias. Only normalize the known default.
     let path = if cfg!(target_os = "macos") && path == Path::new(SYSTEM_LISTENER_CONFIG) {
@@ -98,19 +134,22 @@ fn read_system_manifest(path: &Path) -> Result<String, ServiceError> {
         return Err(invalid());
     }
     let leaf = path.file_name().ok_or_else(invalid)?;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let failed = |_| {
-        ServiceError::Usage(
-            "cannot open root-owned listener manifest; provision it first or use explicit --store",
-        )
-    };
-    let mut at = fs::open("/", flags, Mode::empty()).map_err(failed)?;
+    let mut at = fs::open("/", MANIFEST_DIR_FLAGS, Mode::empty()).map_err(manifest_open_error)?;
+    check_manifest_search(&at)?;
+    let root_stat = fs::fstat(&at).map_err(manifest_open_error)?;
+    if root_stat.st_uid != 0 || root_stat.st_mode & 0o022 != 0 {
+        return Err(ServiceError::Usage(
+            "listener manifest directories must be root-owned and not group/world writable",
+        ));
+    }
     for part in path.parent().ok_or_else(invalid)?.components() {
         match part {
             Component::RootDir => (),
             Component::Normal(name) => {
-                at = fs::openat(&at, name, flags, Mode::empty()).map_err(failed)?;
-                let stat = fs::fstat(&at).map_err(failed)?;
+                at = fs::openat(&at, name, MANIFEST_DIR_FLAGS, Mode::empty())
+                    .map_err(manifest_open_error)?;
+                check_manifest_search(&at)?;
+                let stat = fs::fstat(&at).map_err(manifest_open_error)?;
                 if stat.st_uid != 0 || stat.st_mode & 0o022 != 0 {
                     return Err(ServiceError::Usage(
                         "listener manifest directories must be root-owned and not group/world writable",
@@ -126,8 +165,8 @@ fn read_system_manifest(path: &Path) -> Result<String, ServiceError> {
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(failed)?;
-    let stat = fs::fstat(&fd).map_err(failed)?;
+    .map_err(manifest_open_error)?;
+    let stat = fs::fstat(&fd).map_err(manifest_open_error)?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
         || stat.st_uid != 0
         || stat.st_nlink != 1
@@ -578,6 +617,39 @@ mod tests {
         let path = temp.path().join("manifest.json");
         stdfs::write(&path, br#"{"version":1,"registry":"/registry"}"#).unwrap();
         assert!(read_system_manifest(&path).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn search_only_manifest_ancestor() {
+        if geteuid().as_raw() == 0 {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("shared");
+        stdfs::create_dir(&shared).unwrap();
+        let product = shared.join("skillstore");
+        stdfs::create_dir(&product).unwrap();
+        stdfs::write(product.join("listener.json"), b"synthetic manifest").unwrap();
+        stdfs::set_permissions(&shared, stdfs::Permissions::from_mode(0o100)).unwrap();
+        let result = (|| -> Result<(), ServiceError> {
+            assert!(stdfs::read_dir(&shared).is_err());
+            let descriptor = fs::open(&shared, MANIFEST_DIR_FLAGS, Mode::empty())
+                .map_err(manifest_open_error)?;
+            check_manifest_search(&descriptor)?;
+            let child = fs::openat(&descriptor, "skillstore", MANIFEST_DIR_FLAGS, Mode::empty())
+                .map_err(manifest_open_error)?;
+            check_manifest_search(&child)?;
+            assert!(fs::statat(&child, "listener.json", AtFlags::SYMLINK_NOFOLLOW).is_ok());
+            stdfs::set_permissions(&shared, stdfs::Permissions::from_mode(0o600))
+                .map_err(|error| ServiceError::Io("change synthetic fixture", error))?;
+            let blocked = fs::open(&shared, MANIFEST_DIR_FLAGS, Mode::empty())
+                .map_err(manifest_open_error)?;
+            assert!(check_manifest_search(&blocked).is_err());
+            Ok(())
+        })();
+        stdfs::set_permissions(&shared, stdfs::Permissions::from_mode(0o700)).unwrap();
+        result.unwrap();
     }
 
     #[test]
