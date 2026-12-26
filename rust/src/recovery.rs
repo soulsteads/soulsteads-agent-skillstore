@@ -80,3 +80,26 @@ pub fn recover_known(path: &Path) -> Result<(), PrepareError> {
     }
     Ok(())
 }
+
+/// Recover a retained compact submit intent inside the admitted submission's
+/// write transaction. Unlike startup recovery, do not drop/reacquire its
+/// registry lock or attempt other journal types on this path.
+pub(crate) fn recover_at_submit_admission(
+    lock: &submission::RegistryWriteLock,
+) -> Result<(), PrepareError> {
+    let fd = match submission::private_regular(&lock.root, ".transaction.json") {
+        Ok(fd) => fd,
+        Err(PrepareError::Io(_, error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(())
+        }
+        Err(other) => return Err(other),
+    };
+    let raw = submission::read_bounded(fd, crate::submit_intent::MAX_JOURNAL_BYTES)?;
+    if SubmissionIntent::decode(&raw).is_err() {
+        return Err(PrepareError::Refused(
+            "registry transaction pending; unrecognized compact submit intent",
+        ));
+    }
+    submission::recover_submission_locked(lock)?;
+    Ok(())
+}

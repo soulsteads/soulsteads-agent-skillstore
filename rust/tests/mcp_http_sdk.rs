@@ -12,6 +12,27 @@ use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
+// An SDK response codec change must not reinterpret objects as numbers
+// when the server opens its persisted registry configuration.
+#[test]
+fn registry_format_requires_an_integer_not_a_marker_object() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("registry");
+    skillstore_port::init::init(&root, &["reviewer".to_owned()], "reader", "human").unwrap();
+    assert!(skillstore_port::registry::Registry::open(&root).is_ok());
+    std::fs::write(
+        root.join("store.json"),
+        br#"{"format":{"$serde_json::private::Number":"1"},"store_id":"fixture"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        skillstore_port::registry::Registry::open(&root),
+        Err(skillstore_port::registry::RegistryError::InvalidRecord(
+            "store.json"
+        ))
+    ));
+}
+
 #[tokio::test]
 async fn official_sdk_client_discovers_the_authenticated_http_cli() {
     tokio::time::timeout(Duration::from_secs(20), async {

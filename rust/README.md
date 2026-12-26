@@ -15,7 +15,9 @@ rust/target/debug/skillstore-rust --help
 The candidate supports local and remote catalog reads, Git and directory
 submissions, reviews and proposals, managed installs and offline rollback,
 private revision history and release tickets, and Hermes/tracking backups. It
-can serve the existing web client. MCP stdio and Streamable HTTP both use
+can serve the existing web client, including sign-in across page reloads.
+Browser sessions are process-local: a restart requires a new sign-in, and
+revoking the underlying token also ends its sessions. MCP stdio and Streamable HTTP both use
 the official Rust SDK, with Skillstore handling its own permission checks. Its service command renders or writes configuration without
 starting a user service.
 
@@ -29,7 +31,8 @@ python3 -B rust/tests/parity.py
 CI runs the Python comparison suite and qualifies the optimized native
 archives on Linux and macOS. Real MCP clients verify both transports against a
 fresh native registry. Python is a separate test oracle; the native executable
-does not invoke it. Migration from an existing Python installation is out of scope.
+does not invoke it. CI also runs a disposable Python → Rust → Python rehearsal
+with the published Python `v0.3.0` wheel and the packaged Rust binary.
 
 To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
@@ -111,8 +114,9 @@ per-revision review receipts.
   setting, the client trusts the selected bundle and still verifies the server
   name. The native client does not load an OpenSSL `SSL_CERT_DIR` store.
 - Registry paths are validated before opening entries, and entry symlinks are not
-  followed. Unknown or pending registry journals are not interpreted by the
-  read-only registry layer.
+  followed. Reads do not replay pending journals. An authenticated HTTP
+  submission can finish a known interrupted submit before publishing its own
+  release; unknown journals remain untouched.
 - MCP Skills projection has a known integer compatibility limit. It emits
   integers exactly from `-9223372036854775808` to `18446744073709551615`. Python
   currently projects larger integers too. Rust does not round or stringify
@@ -131,8 +135,10 @@ per-revision review receipts.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 
-This is a side-by-side candidate. Qualification covers features and behavior on
-fresh installs, not migration from an existing Python installation.
+This is a side-by-side candidate. The cutover rehearsal checks the registry,
+private read token, managed install history, and offline rollback on disposable
+data. It does not replace the Python package, switch an installed service, or
+certify every existing deployment for migration.
 
 ### Installing the GitHub preview
 

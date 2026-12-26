@@ -304,8 +304,25 @@ pub fn native_http(
     if private && actor.is_none() {
         return Err(RpcError::forbidden("this store requires an access token"));
     }
-    let method = request.method.as_str();
-    let params = &request.params;
+    native_http_dispatch(
+        root,
+        location,
+        version,
+        actor,
+        &request.method,
+        &request.params,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn native_http_dispatch(
+    root: &std::path::Path,
+    location: &str,
+    version: &str,
+    actor: Option<crate::access_tokens::Actor>,
+    method: &str,
+    params: &Map<String, Value>,
+) -> Result<Value> {
     if method.starts_with("tracked_") {
         let actor = actor
             .as_ref()

@@ -1,6 +1,4 @@
-//! The experimental Linux submit admission path. It durably stages a pending
-//! Rust release and its Python-compatible submit intent. It does not append
-//! an audit event, publish a release, or replay a previous intent.
+//! Native registry submission, typed recovery, and review publication.
 
 use crate::{
     package::{manifest, tree_digest, unpack_ordered},
@@ -26,7 +24,11 @@ use std::{
 
 const JOURNAL: &str = ".transaction.json";
 const MAX_CONFIG: usize = 64 * 1024;
-const MAX_METADATA: usize = 4 * 1024 * 1024;
+const MAX_NATIVE_SUBMIT_METADATA: usize = 4 * 1024 * 1024;
+// A Python-written compact intent can reference a larger valid release. Use
+// the regular registry reader's bound so recovery cannot publish an unreadable
+// record. The native submit and decision-journal writers keep their own caps.
+const MAX_METADATA: usize = crate::registry::MAX_JSON_BYTES as usize;
 const PRIVATE_DIR: Mode = Mode::from_bits_retain(0o700);
 const PRIVATE_FILE: Mode = Mode::from_bits_retain(0o600);
 
@@ -190,6 +192,87 @@ pub(crate) fn timestamp() -> String {
     )
 }
 
+pub(crate) struct RegistryWriteLock {
+    pub(crate) root: OwnedFd,
+    _guard: crate::platform::FlockGuard<OwnedFd>,
+}
+
+impl RegistryWriteLock {
+    fn acquire(path: &Path) -> Result<Self, PrepareError> {
+        let root = fs::open(path, directory_flags(), Mode::empty())
+            .map_err(phase("open registry root"))?;
+        let uid = rustix::process::geteuid().as_raw();
+        let rstat = fs::fstat(&root).map_err(phase("inspect registry root"))?;
+        if uid == 0 || rstat.st_uid != uid || rstat.st_mode & 0o022 != 0 {
+            return Err(PrepareError::Refused(
+                "registry root must be owned by the non-root caller and not writable by others",
+            ));
+        }
+        let lock = private_regular(&root, ".lock")?;
+        let guard =
+            crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
+                .map_err(|error| match error {
+                    Errno::WOULDBLOCK => {
+                        PrepareError::Refused("registry write lock is busy; retry the write")
+                    }
+                    _ => phase("acquire the registry write lock")(error),
+                })?;
+        Ok(Self {
+            root,
+            _guard: guard,
+        })
+    }
+}
+
+struct Submission<'a> {
+    version: &'a str,
+    actor: &'a str,
+    kind: &'a str,
+    authenticated: bool,
+    source: Value,
+    changelog: &'a str,
+}
+
+impl Submission<'_> {
+    fn check(&self) -> Result<(), PrepareError> {
+        Version::parse(self.version)
+            .map_err(|_| PrepareError::Refused("invalid new release version"))?;
+        if self.version.len() > 255
+            || self.actor.is_empty()
+            || self.actor.len() > 1024
+            || !matches!(self.kind, "human" | "agent" | "service")
+            || !self.source.is_object()
+        {
+            return Err(PrepareError::Refused(
+                "actor or release version exceeds the admission limits",
+            ));
+        }
+        Ok(())
+    }
+
+    fn actor_record(&self) -> Value {
+        json!({"actor": self.actor, "kind": self.kind, "authenticated": self.authenticated})
+    }
+}
+
+fn registry_id(root: &OwnedFd) -> Result<String, PrepareError> {
+    let config = crate::audit_log::strict_json(&read_bounded(
+        private_regular(root, "store.json")?,
+        MAX_CONFIG,
+    )?)
+    .map_err(PrepareError::Json)?;
+    if config["format"].as_u64() != Some(1) {
+        return Err(PrepareError::Refused(
+            "unsupported registry configuration format",
+        ));
+    }
+    config["store_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or(PrepareError::Refused("registry metadata has no store id"))
+}
+
 /// Prepare one local, unauthenticated submission and leave it for Python to
 /// recover. This is an internal qualification step, not a public submit API:
 /// success means the intent is durable, not that the release is published.
@@ -199,84 +282,52 @@ pub fn prepare(
     version: &str,
     actor: &str,
 ) -> Result<Value, PrepareError> {
-    prepare_inner(
-        root_path,
-        archive,
+    let request = Submission {
         version,
         actor,
-        "human",
-        false,
-        json!({"type": "unspecified"}),
-        "",
-    )
+        kind: "human",
+        authenticated: false,
+        source: json!({"type": "unspecified"}),
+        changelog: "",
+    };
+    request.check()?;
+    let package = validate_package(archive)?;
+    let lock = RegistryWriteLock::acquire(root_path.as_ref())?;
+    let store_id = registry_id(&lock.root)?;
+    prepare_locked(&lock, package, &request, &store_id)
 }
 
-fn prepare_inner(
-    root_path: impl AsRef<Path>,
-    archive: &[u8],
-    version: &str,
-    actor: &str,
-    actor_kind: &str,
-    authenticated: bool,
-    source: Value,
-    changelog: &str,
-) -> Result<Value, PrepareError> {
-    Version::parse(version).map_err(|_| PrepareError::Refused("invalid new release version"))?;
-    if version.len() > 255
-        || actor.is_empty()
-        || actor.len() > 1024
-        || !matches!(actor_kind, "human" | "agent" | "service")
-        || !source.is_object()
-    {
-        return Err(PrepareError::Refused(
-            "actor or release version exceeds the admission limits",
-        ));
-    }
+type ValidatedPackage = (crate::package::Tree, validation::Report);
+
+fn validate_package(archive: &[u8]) -> Result<ValidatedPackage, PrepareError> {
     let (files, order) = unpack_ordered(archive).map_err(PrepareError::BadPackage)?;
     let report = validation::validate(order.iter().map(|path| (path.as_str(), &files[path])), None);
     if !report.ok {
         return Err(PrepareError::InvalidPackage(Box::new(report)));
     }
+    Ok((files, report))
+}
+
+fn prepare_locked(
+    lock: &RegistryWriteLock,
+    (files, report): ValidatedPackage,
+    request: &Submission<'_>,
+    store_id: &str,
+) -> Result<Value, PrepareError> {
+    let root = &lock.root;
+    let version = request.version;
     let name = report
         .name
         .clone()
         .filter(|name| !name.ends_with('\n'))
         .ok_or(PrepareError::Refused("invalid stage skill name"))?;
 
-    let root = fs::open(root_path.as_ref(), directory_flags(), Mode::empty())
-        .map_err(phase("open registry root"))?;
-    let uid = rustix::process::geteuid().as_raw();
-    let rstat = fs::fstat(&root).map_err(phase("inspect registry root"))?;
-    if uid == 0 || rstat.st_uid != uid || rstat.st_mode & 0o022 != 0 {
-        return Err(PrepareError::Refused(
-            "registry root must be owned by the non-root caller and not writable by others",
-        ));
-    }
-    let lock = private_regular(&root, ".lock")?;
-    let _lock =
-        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
-            .map_err(phase("acquire the registry write lock"))?;
-    let config: Value = serde_json::from_slice(&read_bounded(
-        private_regular(&root, "store.json")?,
-        MAX_CONFIG,
-    )?)
-    .map_err(PrepareError::Json)?;
-    let store_id = config
-        .get("store_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .ok_or(PrepareError::Refused("registry metadata has no store id"))?;
-    if config.get("format").and_then(Value::as_u64) != Some(1) {
-        return Err(PrepareError::Refused(
-            "unsupported registry configuration format",
-        ));
-    }
     reject_existing(
-        &root,
+        root,
         JOURNAL,
         "registry transaction pending; recover it in Python before retrying",
     )?;
-    incoming_release_must_be_absent(&root, &name, version)?;
+    incoming_release_must_be_absent(root, &name, version)?;
 
     let time = timestamp();
     let mut validation = serde_json::to_value(report).map_err(PrepareError::Json)?;
@@ -285,17 +336,16 @@ fn prepare_inner(
     let release = json!({
         "name": name, "version": version, "status": "pending",
         "description": validation["description"], "digest": tree_digest(&files),
-        "files": manifest(&files), "changelog": changelog,
+        "files": manifest(&files), "changelog": request.changelog,
         "provenance": {
-            "store_id": store_id,
-            "submitted_by": {"actor": actor, "kind": actor_kind, "authenticated": authenticated},
-            "submitted_at": time, "source": source, "origin": {"type": "submission"},
+            "store_id": store_id, "submitted_by": request.actor_record(),
+            "submitted_at": time, "source": request.source, "origin": {"type": "submission"},
         },
         "validation": validation, "review": null, "withdrawal": null,
     });
     let mut metadata = serde_json::to_vec_pretty(&release).map_err(PrepareError::Json)?;
     metadata.push(b'\n');
-    if metadata.len() > MAX_METADATA {
+    if metadata.len() > MAX_NATIVE_SUBMIT_METADATA {
         return Err(PrepareError::Refused(
             "release metadata exceeds the provisional size limit",
         ));
@@ -303,25 +353,28 @@ fn prepare_inner(
 
     let event_id = random_event_id()?;
     let stage_name = format!(".submit-{event_id}");
-    fs::mkdirat(&root, stage_name.as_str(), PRIVATE_DIR)
+    fs::mkdirat(root, stage_name.as_str(), PRIVATE_DIR)
         .map_err(phase("create new release stage"))?;
-    let stage = open_dir(&root, &stage_name).map_err(phase("open new release stage"))?;
+    let stage = open_dir(root, &stage_name).map_err(phase("open new release stage"))?;
     fs::fchmod(&stage, PRIVATE_DIR).map_err(phase("set exact stage permissions"))?;
     let package = stage_package(&stage, "package", &files).map_err(PrepareError::Stage)?;
     write_new(&stage, "release.json", &metadata)?;
     fs::fsync(&stage).map_err(phase("sync release stage"))?;
-    fs::fsync(&root).map_err(phase("sync staged release name"))?;
+    fs::fsync(root).map_err(phase("sync staged release name"))?;
 
     let exact = read_exact_tree_at(&package).map_err(PrepareError::ReadStage)?;
     if exact != files
-        || read_bounded(private_regular(&stage, "release.json")?, MAX_METADATA)? != metadata
+        || read_bounded(
+            private_regular(&stage, "release.json")?,
+            MAX_NATIVE_SUBMIT_METADATA,
+        )? != metadata
     {
         return Err(PrepareError::Refused(
             "staged release no longer matches its verified input",
         ));
     }
     let actual = fs::fstat(&stage).map_err(phase("inspect release stage"))?;
-    let bound = fs::statat(&root, stage_name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+    let bound = fs::statat(root, stage_name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
         .map_err(phase("confirm release stage identity"))?;
     if actual.st_dev != bound.st_dev || actual.st_ino != bound.st_ino {
         return Err(PrepareError::Refused("release staging identity changed"));
@@ -336,10 +389,10 @@ fn prepare_inner(
     .map_err(PrepareError::Intent)?;
     let intent = intent.encode().map_err(PrepareError::Intent)?;
     let staged_intent = format!(".submit-journal-{event_id}.tmp");
-    write_new(&root, &staged_intent, &intent)?;
-    crate::platform::rename_noreplace(&root, staged_intent.as_str(), &root, JOURNAL)
+    write_new(root, &staged_intent, &intent)?;
+    crate::platform::rename_noreplace(root, staged_intent.as_str(), root, JOURNAL)
         .map_err(phase("admit the submission intent without replacement"))?;
-    fs::fsync(&root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
+    fs::fsync(root).map_err(|e| PrepareError::PublishedButNotSynced(e.into()))?;
     Ok(release)
 }
 
@@ -434,7 +487,15 @@ fn open_or_create_dir(
     create: bool,
 ) -> Result<Option<OwnedFd>, PrepareError> {
     match open_dir(parent, name) {
-        Ok(dir) => Ok(Some(dir)),
+        Ok(dir) => {
+            if create {
+                // An earlier attempt may have created this name but failed to
+                // sync it. Do not advance durable publication on visibility alone.
+                fs::fsync(&dir).map_err(phase("sync version parent directory"))?;
+                fs::fsync(parent).map_err(phase("sync version parent entry"))?;
+            }
+            Ok(Some(dir))
+        }
         Err(Errno::NOENT) if !create => Ok(None),
         Err(Errno::NOENT) => {
             match fs::mkdirat(parent, name, PRIVATE_DIR) {
@@ -471,6 +532,23 @@ fn directory_exists(parent: &impl AsFd, name: &str) -> Result<bool, PrepareError
         Err(Errno::NOENT) => Ok(false),
         Err(err) => Err(phase("inspect stage or destination")(err)),
     }
+}
+
+// A predecessor can leave the published directory visible even though the
+// creation of an ancestor was never synced. Reopen no-follow, bind to the
+// held publication parent, and never create names in this recovery branch.
+fn sync_published_ancestors(
+    root: &impl AsFd,
+    name: &str,
+    versions: &impl AsFd,
+) -> Result<(), PrepareError> {
+    let skills = open_dir(root, "skills").map_err(phase("open registry skills"))?;
+    let skill = open_dir(&skills, name).map_err(phase("open published skill directory"))?;
+    let st = fs::fstat(versions).map_err(phase("inspect published version parent"))?;
+    require_stage_at(&skill, "versions", [st.st_dev as u64, st.st_ino as u64])?;
+    fs::fsync(&skill).map_err(phase("sync published version parent entry"))?;
+    fs::fsync(&skills).map_err(phase("sync published skill directory entry"))?;
+    Ok(())
 }
 
 pub(crate) fn journal_bytes(
@@ -526,39 +604,21 @@ fn receipt(intent: &SubmissionIntent, release: &Value) -> Value {
 /// lock. Legacy metadata transactions or unsupported inputs remain in place
 /// for Python. This internal qualification API is not a public startup hook.
 pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareError> {
-    let root = fs::open(root_path.as_ref(), directory_flags(), Mode::empty())
-        .map_err(phase("open registry root for recovery"))?;
-    let uid = rustix::process::geteuid().as_raw();
-    let st = fs::fstat(&root).map_err(phase("inspect registry root"))?;
-    if uid == 0 || st.st_uid != uid || st.st_mode & 0o022 != 0 {
-        return Err(PrepareError::Refused(
-            "registry root must be owned by the non-root caller and not writable by others",
-        ));
-    }
-    let lock = private_regular(&root, ".lock")?;
-    let _lock =
-        crate::platform::FlockGuard::acquire(lock, FlockOperation::NonBlockingLockExclusive)
-            .map_err(phase("acquire the registry recovery lock"))?;
-    let Some(raw) = journal_bytes(&root, crate::submit_intent::MAX_JOURNAL_BYTES)? else {
+    let lock = RegistryWriteLock::acquire(root_path.as_ref())?;
+    recover_submission_locked(&lock)
+}
+
+pub(crate) fn recover_submission_locked(
+    lock: &RegistryWriteLock,
+) -> Result<Option<Value>, PrepareError> {
+    let root = &lock.root;
+    let Some(raw) = journal_bytes(root, crate::submit_intent::MAX_JOURNAL_BYTES)? else {
         return Ok(None);
     };
     let intent = SubmissionIntent::decode(&raw).map_err(PrepareError::Intent)?;
-    let config = crate::audit_log::strict_json(&read_bounded(
-        private_regular(&root, "store.json")?,
-        MAX_CONFIG,
-    )?)
-    .map_err(PrepareError::Json)?;
-    let id = config["store_id"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or(PrepareError::Refused("registry metadata has no store id"))?;
-    if config["format"].as_u64() != Some(1) {
-        return Err(PrepareError::Refused(
-            "unsupported registry configuration format",
-        ));
-    }
-    let staged = directory_exists(&root, intent.stage())?;
-    let existing_parent = versions_at(&root, intent.name(), false)?;
+    let id = registry_id(root)?;
+    let staged = directory_exists(root, intent.stage())?;
+    let existing_parent = versions_at(root, intent.name(), false)?;
     let published = match &existing_parent {
         Some(parent) => directory_exists(parent, intent.version())?,
         None => false,
@@ -577,35 +637,36 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
         (false, true) => {
             let parent =
                 existing_parent.ok_or(PrepareError::Refused("publication parent disappeared"))?;
-            let record = validate_recovery_directory(&parent, intent.version(), &intent, id)?;
+            let record = validate_recovery_directory(&parent, intent.version(), &intent, &id)?;
             crate::audit_log::ensure_submission_audit(
-                &root,
+                root,
                 &receipt(&intent, &record),
                 false,
                 &timestamp(),
             )
             .map_err(PrepareError::Audit)?;
+            sync_published_ancestors(root, intent.name(), &parent)?;
             parent
         }
         (true, false) => {
-            let record = validate_recovery_directory(&root, intent.stage(), &intent, id)?;
+            let record = validate_recovery_directory(root, intent.stage(), &intent, &id)?;
             crate::audit_log::ensure_submission_audit(
-                &root,
+                root,
                 &receipt(&intent, &record),
                 true,
                 &timestamp(),
             )
             .map_err(PrepareError::Audit)?;
-            let parent = versions_at(&root, intent.name(), true)?
+            let parent = versions_at(root, intent.name(), true)?
                 .ok_or(PrepareError::Refused("publication parent disappeared"))?;
-            validate_recovery_directory(&root, intent.stage(), &intent, id)?;
+            validate_recovery_directory(root, intent.stage(), &intent, &id)?;
             reject_existing(
                 &parent,
                 intent.version(),
                 "release already exists; versions are immutable",
             )?;
             crate::platform::rename_directory_noreplace(
-                &root,
+                root,
                 intent.stage(),
                 &parent,
                 intent.version(),
@@ -616,19 +677,19 @@ pub fn recover(root_path: impl AsRef<Path>) -> Result<Option<Value>, PrepareErro
     };
     // A cross-directory rename changes both parents. Keep the journal through
     // both syncs and a second verification of the published content/identity.
-    fs::fsync(&root).map_err(phase("sync published release source"))?;
+    fs::fsync(root).map_err(phase("sync published release source"))?;
     fs::fsync(&parent).map_err(phase("sync published release destination"))?;
-    let release = validate_recovery_directory(&parent, intent.version(), &intent, id)?;
-    if journal_bytes(&root, crate::submit_intent::MAX_JOURNAL_BYTES)?.as_deref()
+    let release = validate_recovery_directory(&parent, intent.version(), &intent, &id)?;
+    if journal_bytes(root, crate::submit_intent::MAX_JOURNAL_BYTES)?.as_deref()
         != Some(raw.as_slice())
     {
         return Err(PrepareError::Refused(
             "submission journal changed before completion",
         ));
     }
-    fs::unlinkat(&root, JOURNAL, AtFlags::empty())
+    fs::unlinkat(root, JOURNAL, AtFlags::empty())
         .map_err(phase("clear verified submission journal"))?;
-    fs::fsync(&root).map_err(phase("sync cleared submission journal"))?;
+    fs::fsync(root).map_err(phase("sync cleared submission journal"))?;
     Ok(Some(release))
 }
 
@@ -956,8 +1017,7 @@ fn decide_inner(
 }
 
 /// Submit a local, unauthenticated candidate, completing the compatible
-/// closed journal. If a cooperating process replays it first, return the
-/// exact release from the registry rather than replaying a second submission.
+/// closed journal under the same writer lock that admitted it.
 pub fn submit_local(
     root: impl AsRef<Path>,
     archive: &[u8],
@@ -968,7 +1028,16 @@ pub fn submit_local(
     changelog: &str,
 ) -> Result<Value, PrepareError> {
     submit_inner(
-        root, archive, version, actor, actor_kind, false, source, changelog,
+        root.as_ref(),
+        archive,
+        Submission {
+            version,
+            actor,
+            kind: actor_kind,
+            authenticated: false,
+            source,
+            changelog,
+        },
     )
 }
 
@@ -984,57 +1053,57 @@ pub(crate) fn submit_http(
         return Err(PrepareError::Refused("access token is not authenticated"));
     }
     submit_inner(
-        root,
+        root.as_ref(),
         archive,
-        version,
-        &actor.actor,
-        &actor.kind,
-        true,
-        source,
-        changelog,
+        Submission {
+            version,
+            actor: &actor.actor,
+            kind: &actor.kind,
+            authenticated: true,
+            source,
+            changelog,
+        },
     )
 }
 
 fn submit_inner(
-    root: impl AsRef<Path>,
+    root: &Path,
     archive: &[u8],
-    version: &str,
-    actor: &str,
-    actor_kind: &str,
-    authenticated: bool,
-    source: Value,
-    changelog: &str,
+    request: Submission<'_>,
 ) -> Result<Value, PrepareError> {
-    let root = root.as_ref();
-    let planned = prepare_inner(
-        root,
-        archive,
-        version,
-        actor,
-        actor_kind,
-        authenticated,
-        source,
-        changelog,
-    )?;
-    let name = planned["name"]
-        .as_str()
-        .ok_or(PrepareError::Refused("planned release is missing its name"))?;
-    if let Some(release) = recover(root)? {
-        if release["name"] == name && release["version"] == version {
-            return Ok(release);
-        }
-    }
-    let record = crate::registry::Registry::open(root)
-        .and_then(|registry| registry.release(name, version))
-        .map_err(|_| {
-            PrepareError::Refused(
-                "submit outcome could not be confirmed; inspect this version before retrying",
+    request.check()?;
+    let package = validate_package(archive);
+    let lock = RegistryWriteLock::acquire(root)?;
+    let store_id = registry_id(&lock.root)?;
+    crate::recovery::recover_at_submit_admission(&lock)?;
+    let package = match package {
+        Ok(package) => package,
+        Err(rejected) => {
+            let errors = match &rejected {
+                PrepareError::InvalidPackage(report) => json!(report.errors),
+                PrepareError::BadPackage(error) => json!([error.to_string()]),
+                _ => return Err(rejected),
+            };
+            crate::audit_log::append_event(
+                &lock.root,
+                &json!({
+                    "event_id": null,
+                    "actor": request.actor_record(),
+                    "action": "version.submit_rejected",
+                    "subject": format!("?@{}", request.version),
+                    "details": {"errors": errors},
+                }),
+                &timestamp(),
             )
-        })?;
-    if record["digest"] != planned["digest"] || record["provenance"] != planned["provenance"] {
-        return Err(PrepareError::Refused(
-            "published release differs from the staged submission",
-        ));
+            .map_err(PrepareError::Audit)?;
+            return Err(rejected);
+        }
+    };
+    let planned = prepare_locked(&lock, package, &request, &store_id)?;
+    match recover_submission_locked(&lock)? {
+        Some(release) if release == planned => Ok(release),
+        _ => Err(PrepareError::Refused(
+            "submit outcome could not be confirmed; inspect this version before retrying",
+        )),
     }
-    Ok(record)
 }
