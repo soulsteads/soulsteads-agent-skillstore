@@ -60,6 +60,117 @@ fn io_step(step: &'static str) -> impl FnOnce(Errno) -> ServiceError {
     move |error| ServiceError::Io(step, error.into())
 }
 
+pub const SYSTEM_LISTENER_CONFIG: &str = "/etc/soulsteads/skillstore/listener.json";
+const MAX_MANIFEST_BYTES: usize = 4096;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListenerManifest {
+    version: u32,
+    registry: String,
+}
+
+fn manifest_registry(data: &[u8]) -> Result<String, ServiceError> {
+    let invalid = || {
+        ServiceError::Usage(
+            "listener manifest must be version 1 JSON with only an absolute registry path",
+        )
+    };
+    let manifest: ListenerManifest = serde_json::from_slice(data).map_err(|_| invalid())?;
+    if manifest.version != 1
+        || !Path::new(&manifest.registry).is_absolute()
+        || manifest.registry.chars().any(|c| c < ' ' || c == '\u{7f}')
+    {
+        return Err(invalid());
+    }
+    Ok(manifest.registry)
+}
+
+fn read_system_manifest(path: &Path) -> Result<String, ServiceError> {
+    // Darwin's /etc is a system-owned alias. Only normalize the known default.
+    let path = if cfg!(target_os = "macos") && path == Path::new(SYSTEM_LISTENER_CONFIG) {
+        Path::new("/private/etc/soulsteads/skillstore/listener.json")
+    } else {
+        path
+    };
+    let invalid = || ServiceError::Usage("listener manifest must be an absolute path without '..'");
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    let leaf = path.file_name().ok_or_else(invalid)?;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let failed = |_| {
+        ServiceError::Usage(
+            "cannot open root-owned listener manifest; provision it first or use explicit --store",
+        )
+    };
+    let mut at = fs::open("/", flags, Mode::empty()).map_err(failed)?;
+    for part in path.parent().ok_or_else(invalid)?.components() {
+        match part {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                at = fs::openat(&at, name, flags, Mode::empty()).map_err(failed)?;
+                let stat = fs::fstat(&at).map_err(failed)?;
+                if stat.st_uid != 0 || stat.st_mode & 0o022 != 0 {
+                    return Err(ServiceError::Usage(
+                        "listener manifest directories must be root-owned and not group/world writable",
+                    ));
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    let fd = fs::openat(
+        &at,
+        leaf,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(failed)?;
+    let stat = fs::fstat(&fd).map_err(failed)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || stat.st_uid != 0
+        || stat.st_nlink != 1
+        || stat.st_mode & 0o022 != 0
+        || stat.st_size > MAX_MANIFEST_BYTES as _
+    {
+        return Err(ServiceError::Usage(
+            "listener manifest must be a small root-owned regular file, not group/world writable",
+        ));
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take((MAX_MANIFEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ServiceError::Io("read listener manifest", error))?;
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(ServiceError::Usage("listener manifest exceeds 4096 bytes"));
+    }
+    manifest_registry(&bytes)
+}
+
+pub fn select_registry(
+    store: Option<&str>,
+    scope: Scope,
+    config: Option<&Path>,
+) -> Result<Option<String>, ServiceError> {
+    if let Some(path) = config {
+        if scope != Scope::System {
+            return Err(ServiceError::Usage("--listener-config requires --system"));
+        }
+        if store.is_some() {
+            return Err(ServiceError::Usage(
+                "--listener-config conflicts with --store or SKILLSTORE_STORE",
+            ));
+        }
+        return read_system_manifest(path).map(Some);
+    }
+    if scope == Scope::System && store.is_none() {
+        return read_system_manifest(Path::new(SYSTEM_LISTENER_CONFIG)).map(Some);
+    }
+    Ok(store.map(str::to_owned))
+}
+
 fn store_path(raw: Option<&Path>) -> Result<PathBuf, ServiceError> {
     let path = raw
         .filter(|p| !p.as_os_str().is_empty())
@@ -429,6 +540,45 @@ pub fn install(
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn listener_manifest_schema_and_explicit_store_precedence() {
+        assert_eq!(
+            manifest_registry(
+                br#"{"version":1,"registry":"/var/lib/soulsteads/skillstore/registry"}"#
+            )
+            .unwrap(),
+            "/var/lib/soulsteads/skillstore/registry"
+        );
+        for input in [
+            r#"{"version":1,"registry":"relative"}"#,
+            r#"{"version":true,"registry":"/registry"}"#,
+            r#"{"version":1.0,"registry":"/registry"}"#,
+            r#"{"version":2,"registry":"/registry"}"#,
+            r#"{"version":1,"registry":"/registry","token":"not allowed"}"#,
+            r#"{"version":1,"registry":"/registry","registry":"/other"}"#,
+            r#"{"version":1,"registry":"https://example.invalid"}"#,
+            r#"{"version":1,"registry":"/registry\u0000"}"#,
+        ] {
+            assert!(manifest_registry(input.as_bytes()).is_err());
+        }
+        assert_eq!(
+            select_registry(Some("/registry"), Scope::System, None).unwrap(),
+            Some("/registry".into())
+        );
+        assert_eq!(select_registry(None, Scope::User, None).unwrap(), None);
+        assert!(select_registry(
+            Some("/registry"),
+            Scope::System,
+            Some(Path::new("/config.json"))
+        )
+        .is_err());
+        assert!(select_registry(None, Scope::User, Some(Path::new("/config.json"))).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("manifest.json");
+        stdfs::write(&path, br#"{"version":1,"registry":"/registry"}"#).unwrap();
+        assert!(read_system_manifest(&path).is_err());
+    }
 
     #[test]
     fn synthetic_plans_match_python_bytes() {

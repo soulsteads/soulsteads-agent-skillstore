@@ -91,7 +91,8 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 ### Prepare a service without provisioning a registry
 
 `service install` writes one new service definition for the foreground registry
-listener. It always uses an explicit absolute existing `--store` directory and
+listener. It uses an explicit absolute existing `--store` directory, or the
+operator-provisioned system listener manifest described below, and
 runs `serve --host 127.0.0.1 --port 8765 --private-read`. It does **not**
 initialize, open, or create a registry, put tokens or other secrets in the
 unit, or start the service. Create and administer the registry
@@ -132,15 +133,33 @@ systemctl --user enable --now soulsteads-agent-skillstore.service
 For a system listener, use a dedicated pre-existing non-root account. The unit
 is installed under the fixed root-protected `/etc/systemd/system/` directory;
 the registry directory must already be accessible to the selected account.
-The registry currently combines its private metadata (including registry ID
-and reviewer policy) with content and audit state; keep the system registry
-under `/var/lib/soulsteads/skillstore/registry`, not /etc. System-wide
-separation into `/etc/soulsteads/skillstore` remains a distinct change; the
-Debian package is CLI-only and does not create or start a registry:
+Create and initialize the registry as that account under
+`/var/lib/soulsteads/skillstore/registry`, not in `/etc`. As administrator,
+provision `/etc/soulsteads/skillstore/listener.json` as a root-owned regular file
+(mode 0600 is sufficient; its parent directories must be root-owned and not
+group/world writable):
+
+```json
+{"version": 1, "registry": "/var/lib/soulsteads/skillstore/registry"}
+```
+
+This small manifest is the system service **installation** configuration. It has
+no credentials, accepts only the two keys shown, and is read when rendering the
+unit. Editing it does not alter an already-installed unit: review a fresh
+`--dry-run` and deliberately replace the old unit before reinstalling. The
+registry (including identity, policy, token metadata, skills and audit) remains
+mutable state in the selected registry directory. To use an alternative manifest,
+specify `--listener-config /absolute/path.json` after `service install --system`.
+An explicit `--store` or `SKILLSTORE_STORE` bypasses the default manifest; either
+conflicts with explicit `--listener-config`. The installer creates no manifest,
+registry, account or service activation. The Debian package remains CLI-only.
+The same manifest applies to launchd.
+
+Preview the selected registry and install the unit:
 
 ```sh
-sudo soulsteads-skillstore --store /var/lib/soulsteads/skillstore/registry \
-  service install --system --run-as skillstore
+sudo soulsteads-skillstore service install --system --run-as skillstore --dry-run
+sudo soulsteads-skillstore service install --system --run-as skillstore
 sudo systemctl daemon-reload
 sudo systemctl enable --now soulsteads-agent-skillstore.service
 ```

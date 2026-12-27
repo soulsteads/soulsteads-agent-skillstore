@@ -232,3 +232,60 @@ def test_real_user_install_rejects_root_but_dry_run_does_not(tmp_path, monkeypat
     assert service.install(str(store), "user", None, str(launcher(tmp_path)), str(config), dry_run=True).path == (
         config / "systemd" / "user" / service.UNIT_NAME
     )
+
+
+
+@pytest.mark.parametrize("data", [
+    b'{"version": 1, "registry": "relative"}',
+    b'{"version": true, "registry": "/registry"}',
+    b'{"version": 1.0, "registry": "/registry"}',
+    b'{"version": 2, "registry": "/registry"}',
+    b'{"version": 1, "registry": "/registry", "token": "not allowed"}',
+    b'{"version": 1, "registry": "/registry", "registry": "/other"}',
+    b'{"version": 1, "registry": "https://example.invalid"}',
+    b'{"version": 1, "registry": "/registry\\u0000"}',
+])
+def test_system_manifest_rejects_invalid_schema(data):
+    from skillstore import service
+    with pytest.raises(UsageError, match="version 1 JSON"):
+        service._manifest_registry(data)
+
+
+def test_system_manifest_selection_and_private_plan(tmp_path, monkeypatch):
+    from skillstore import service
+    store = tmp_path / "registry"
+    store.mkdir()
+    seen = []
+    def read(path):
+        seen.append(path)
+        return service._manifest_registry(
+            ('{"version": 1, "registry": "' + str(store) + '"}').encode()
+        )
+    monkeypatch.setattr(service, "_read_system_manifest", read)
+    monkeypatch.setattr(service.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=1000))
+    chosen = service.select_registry(None, "system", None)
+    assert chosen == str(store)
+    assert seen == [Path("/etc/soulsteads/skillstore/listener.json")]
+    plan = service.plan_install(chosen, "system", "skillstore", str(launcher(tmp_path)))
+    assert 'User=skillstore' in plan.unit
+    assert '"--store" "' + str(store) + '" "serve"' in plan.unit
+    assert '"--private-read"' in plan.unit
+    assert service.select_registry(str(store), "system", None) == str(store)
+    assert service.select_registry(None, "user", None) is None
+    assert service.select_registry(None, "system", "/other.json") == str(store)
+    assert seen[-1] == Path("/other.json")
+    with pytest.raises(UsageError, match="conflicts"):
+        service.select_registry(str(store), "system", "/other.json")
+    with pytest.raises(UsageError, match="requires --system"):
+        service.select_registry(None, "user", "/other.json")
+    assert list(store.iterdir()) == []
+
+
+def test_system_manifest_refuses_untrusted_path_and_missing_file(tmp_path):
+    from skillstore import service
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"version": 1, "registry": "/registry"}')
+    with pytest.raises(UsageError, match="root-owned"):
+        service._read_system_manifest(manifest)
+    with pytest.raises(UsageError, match="absolute"):
+        service._read_system_manifest(Path("manifest.json"))
