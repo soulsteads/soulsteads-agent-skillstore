@@ -35,8 +35,20 @@ mkdir "$payload"
 install -m 0644 LICENSE NOTICE "$payload/"
 if [[ "$channel" == stable ]]; then
     mkdir "$payload/wheels"
+    "$python" -I -B scripts/verify-platform-components.py
     uv build --python "$python" --out-dir "$scratch/dist"
-    cp "$scratch"/dist/*.whl "$payload/wheels/"
+    wheels=("$scratch"/dist/*.whl)
+    sdists=("$scratch"/dist/*.tar.gz)
+    if [[ ${#wheels[@]} != 1 || ${#sdists[@]} != 1 ||
+          ! -f "${wheels[0]:-}" || -L "${wheels[0]:-}" ||
+          ! -f "${sdists[0]:-}" || -L "${sdists[0]:-}" ]]; then
+        printf 'Expected exactly one regular stable wheel and source distribution\n' >&2
+        exit 1
+    fi
+    wheel=${wheels[0]}
+    sdist=${sdists[0]}
+    "$python" -I -B scripts/verify-platform-components.py --wheel "$wheel" --sdist "$sdist"
+    cp "$wheel" "$payload/wheels/"
     # PyYAML is required and must be present even on an offline archive install.
     "$python" -m pip download --only-binary=:all: --no-deps --dest "$payload/wheels" 'PyYAML==6.0.3'
     install -m 0755 scripts/install-stable-bundle.sh "$payload/install.sh"
@@ -54,7 +66,7 @@ PYTHON
         scripts/build-deb.sh --out-dir "$out"
     fi
     if [[ "$platform" == linux-amd64 ]]; then
-        cp "$scratch"/dist/* "$out/"
+        cp "$wheel" "$sdist" "$out/"
     fi
 else
     cargo build --locked --release --manifest-path rust/Cargo.toml --bin skillstore-rust
