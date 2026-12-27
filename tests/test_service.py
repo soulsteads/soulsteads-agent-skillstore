@@ -289,3 +289,35 @@ def test_system_manifest_refuses_untrusted_path_and_missing_file(tmp_path):
         service._read_system_manifest(manifest)
     with pytest.raises(UsageError, match="absolute"):
         service._read_system_manifest(Path("manifest.json"))
+
+
+
+def test_search_only_manifest_ancestor(tmp_path):
+    import os
+    from skillstore import service
+    if not hasattr(os, "O_PATH") or os.geteuid() == 0:
+        pytest.skip("requires an unprivileged Linux search-only directory")
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o700)
+    product = shared / "skillstore"
+    product.mkdir(mode=0o700)
+    (product / "listener.json").write_text("synthetic manifest")
+    shared.chmod(0o100)
+    try:
+        with pytest.raises(PermissionError):
+            list(shared.iterdir())
+        fd = service._open_manifest_directory(str(shared))
+        try:
+            child = service._open_manifest_directory("skillstore", fd)
+            try:
+                assert os.fstat(child).st_ino == product.stat().st_ino
+                assert os.stat("listener.json", dir_fd=child).st_size > 0
+            finally:
+                os.close(child)
+        finally:
+            os.close(fd)
+        shared.chmod(0o600)
+        with pytest.raises(PermissionError):
+            service._open_manifest_directory(str(shared))
+    finally:
+        shared.chmod(0o700)
