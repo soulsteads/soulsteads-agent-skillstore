@@ -1,6 +1,70 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const tabs = [...$('tabs').querySelectorAll('button')];
+const sectionsToggle = $('sections-toggle');
+const compactSections = window.matchMedia('(max-width: 760px)');
+// On a pinched mobile page the visual viewport can be narrower than the
+// layout viewport. Keep the disclosure and its current-section controls
+// within the visible width, without changing the user's zoom or pan.
+function fitCompactChrome() {
+  const viewport = window.visualViewport;
+  const style = document.documentElement.style;
+  if (compactSections.matches && viewport?.scale > 1) {
+    style.setProperty('--compact-visual-width', `${Math.floor(viewport.width)}px`);
+  } else {
+    style.removeProperty('--compact-visual-width');
+  }
+}
+window.visualViewport?.addEventListener('resize', fitCompactChrome);
+fitCompactChrome();
+
+// CSS can hide the focused control before a media-query change callback
+// executes. Remember only the last actual navigation focus; an unrelated
+// focused editor or explicit pointer action must never be interrupted.
+let lastNavigationFocus;
+const isNavigationControl = node => node === sectionsToggle || tabs.includes(node);
+const isVisibleControl = node => node && node.getClientRects().length > 0;
+document.addEventListener('focusin', event => {
+  if (event.target === document.body || event.target === document.documentElement) return;
+  lastNavigationFocus = isNavigationControl(event.target) ? event.target : undefined;
+});
+document.addEventListener('focusout', event => {
+  // Losing focus from a still-visible control is intentional; do not treat it
+  // like the CSS hiding a control before the breakpoint change callback.
+  if (event.target === lastNavigationFocus &&
+      (event.relatedTarget || isVisibleControl(event.target))) lastNavigationFocus = undefined;
+});
+document.addEventListener('pointerdown', event => {
+  if (!(event.target instanceof Element) ||
+      !isNavigationControl(event.target.closest('button'))) lastNavigationFocus = undefined;
+});
+function setSectionsExpanded(expanded) {
+  sectionsToggle.setAttribute('aria-expanded', String(expanded));
+}
+sectionsToggle.addEventListener('click', () => {
+  if (compactSections.matches && !$('tabs').hidden) {
+    setSectionsExpanded(sectionsToggle.getAttribute('aria-expanded') !== 'true');
+  }
+});
+document.querySelector('.sidebar').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && compactSections.matches &&
+      sectionsToggle.getAttribute('aria-expanded') === 'true') {
+    event.preventDefault();
+    setSectionsExpanded(false);
+    sectionsToggle.focus();
+  }
+});
+compactSections.addEventListener('change', event => {
+  fitCompactChrome();
+  const active = document.activeElement;
+  const focused = active === document.body || active === document.documentElement ? lastNavigationFocus : active;
+  setSectionsExpanded(false);
+  if ($('tabs').hidden || !document.hasFocus() || !focused || isVisibleControl(focused)) return;
+  const next = event.matches && tabs.includes(focused) ? sectionsToggle :
+    !event.matches && focused === sectionsToggle ? tabs.find(tab => tab.getAttribute('aria-pressed') === 'true') : undefined;
+  if (isVisibleControl(next)) next.focus({preventScroll: true});
+});
+
 let session, section, revision = 0, detail = 0;
 let hasProposalDraft;
 let packageFields = 0;
@@ -164,6 +228,7 @@ function reset() {
   session?.controller.abort();
   session = undefined;
   revision++; detail++;
+  $('view').before($('status'));
   $('view').replaceChildren();
   $('detail').close();
   $('detail-content').replaceChildren();
@@ -172,6 +237,8 @@ function reset() {
   $('submit').disabled = false;
   $('connect-panel').hidden = false;
   $('tabs').hidden = $('disconnect').hidden = true;
+  setSectionsExpanded(false);
+  $('current-section').textContent = 'Global catalog';
 }
 async function connect({token, selector}) {
   if (session) return;
@@ -211,7 +278,7 @@ async function connect({token, selector}) {
     const moveFocus = focusInConnect();
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
-    if (moveFocus) tabs.find(tab => tab.dataset.section === 'catalog').focus();
+    if (moveFocus) (compactSections.matches ? sectionsToggle : tabs.find(tab => tab.dataset.section === 'catalog')).focus();
     await navigate('catalog');
   } catch (error) {
     if (session === active) {
@@ -270,16 +337,40 @@ function restoreBrowserSession() {
   if (selector && /^[A-Za-z0-9_-]{32}$/.test(selector)) void connect({selector});
 }
 window.addEventListener('pageshow', event => { if (event.persisted) restoreBrowserSession(); });
-for (const tab of tabs) tab.addEventListener('click', () => navigate(tab.dataset.section));
+for (const tab of tabs) tab.addEventListener('click', () => {
+  const compact = compactSections.matches;
+  if (compact) setSectionsExpanded(false);
+  const pending = navigate(tab.dataset.section);
+  if (compact) {
+    const heading = $('view').querySelector('h2');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+  return pending;
+});
 
 async function navigate(next, {focusProposal} = {}) {
   section = next;
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
   const view = $('view'), status = $('status');
-  view.replaceChildren(el('h2', { catalog: 'Global skill catalog', administration: 'Catalog release review',
+  const titles = { catalog: 'Global skill catalog', administration: 'Catalog release review',
     proposals: 'Proposal queue', activity: 'Activity', registry: 'Registry', tracked: 'Agent skills',
-    'tracked-review': 'Agent revision review' }[next]));
+    'tracked-review': 'Agent revision review' };
+  const descriptions = {
+    catalog: 'Find reviewed skills and discover releases available to your agents.',
+    administration: 'Review catalog releases and inspect registry operations.',
+    proposals: 'Follow submitted improvements and review pending proposals.',
+    activity: 'Inspect the recent recorded activity in this registry.',
+    registry: 'View registry information and run an integrity check.',
+    tracked: 'Manage the skills tracked for your agent or authorized agent home.',
+    'tracked-review': 'Review agent skill revisions within your granted scope.',
+  };
+  $('current-section').textContent = next === 'catalog' ? 'Global catalog' : titles[next];
+  const heading = el('h2', titles[next], 'page-title');
+  view.replaceChildren(heading, el('p', descriptions[next], 'page-description'), status);
   status.textContent = '';
   delete status.dataset.tone;
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.section === next));
@@ -356,7 +447,7 @@ async function navigate(next, {focusProposal} = {}) {
           const card = el('article', null, 'panel card');
           card.append(el('h3', catalog ? item.name : item.skill || item.id),
             el('p', catalog ? item.description : `${item.status} · ${item.id}`));
-          if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`));
+          if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`, 'reviewed-version'));
           const control = button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item));
           if (!catalog) control.dataset.proposalId = item.id;
           card.append(control);
@@ -380,10 +471,13 @@ async function navigate(next, {focusProposal} = {}) {
       (result ?? heading).focus();
     }
   } else if (next === 'activity') {
-    try { const data = await rpc(active, 'audit', { limit: 50 }); if (current()) view.append(pre(data)); }
-    catch (error) { if (current()) status.textContent = error.message; }
+    try {
+      const data = await rpc(active, 'audit', { limit: 50 });
+      if (current()) renderActivity(view, data, status);
+    } catch (error) { if (current()) status.textContent = error.message; }
   } else {
-    view.append(pre(active.info), el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.'));
+    renderRegistryInfo(view, active.info);
+    view.append(el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.'));
     const output = el('div');
     view.append(button('Verify registry', async (e) => {
       const control = e.currentTarget;
@@ -393,6 +487,58 @@ async function navigate(next, {focusProposal} = {}) {
       finally { control.disabled = false; }
     }), output);
   }
+}
+
+// These presentation helpers render only the existing authorized RPC response.
+// Preserve the exact raw record when an operator needs the original evidence.
+function rawRecord(title, data) {
+  const details = el('details');
+  details.append(el('summary', title), pre(data));
+  return details;
+}
+function renderActivity(view, data, status) {
+  if (!Array.isArray(data)) { view.append(pre(data)); return; }
+  status.textContent = `${data.length} recent events (newest first).`;
+  if (!data.length) {
+    const empty = el('div', null, 'panel card');
+    empty.append(el('h3', 'No recorded activity'), el('p', 'Registry events appear here when skills and reviews are recorded.'));
+    view.append(empty); return;
+  }
+  const knownActions = {
+    'store.init': 'Registry initialized', 'store.reviewers': 'Reviewer policy changed',
+    'version.submitted': 'Skill release submitted', 'version.approved': 'Skill release approved',
+    'version.rejected': 'Skill release rejected', 'version.withdrawn': 'Skill release withdrawn',
+    'version.submit_rejected': 'Skill submission rejected', 'proposal.submitted': 'Improvement proposal submitted',
+    'proposal.submit_rejected': 'Proposal submission rejected',
+  };
+  const feed = el('div', null, 'activity-feed');
+  for (const event of [...data].reverse()) {
+    const row = el('article', null, 'panel activity-entry');
+    const action = typeof event?.action === 'string' ? event.action : 'Unknown event';
+    const actionLabel = Object.hasOwn(knownActions, action) ? knownActions[action] : action;
+    row.append(el('h3', actionLabel), el('p', String(event?.subject ?? 'No subject')),
+      el('div', `#${event?.seq ?? '—'} · ${event?.at ?? 'Time unavailable'} · ${event?.actor ?? 'Unknown actor'}`, 'activity-meta'),
+      rawRecord('View exact event record', event));
+    feed.append(row);
+  }
+  view.append(feed, rawRecord('View exact recent event response', data));
+}
+function renderRegistryInfo(view, info) {
+  if (!info || typeof info !== 'object' || Array.isArray(info)) { view.append(pre(info)); return; }
+  const facts = el('dl', null, 'registry-facts');
+  for (const [label, value] of [['Registered skills', info.skills], ['Server version', info.server_version], ['Registry format', info.format]]) {
+    const metric = el('div', null, 'panel registry-fact');
+    metric.append(el('dt', label), el('dd', String(value ?? 'Not reported')));
+    facts.append(metric);
+  }
+  const details = el('section', null, 'panel registry-detail');
+  details.append(el('h3', 'Registry details'));
+  const fields = el('dl');
+  for (const [label, value] of [['Registry ID', info.store_id], ['Location', info.location], ['Created', info.created_at]]) {
+    fields.append(el('dt', label), el('dd', String(value ?? 'Not reported')));
+  }
+  details.append(fields, rawRecord('View exact registry information and policy', info));
+  view.append(facts, details);
 }
 
 async function readPackage(file) {

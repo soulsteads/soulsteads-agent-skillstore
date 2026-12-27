@@ -139,12 +139,17 @@ jobs:
       - name: Verify registry browser workflows in Chromium
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/skillstore-chromium
+          # Stock Ubuntu permits sandboxed Chrome through its installed profile.
+          # Keep the existing Playwright browser for all other test cases.
+          SKILLSTORE_TEST_SANDBOX_CHROMIUM: /opt/google/chrome/chrome
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CI_REVISION"
           python="$UV_PROJECT_ENVIRONMENT/bin/python"
           uv pip install --python "$python" 'playwright==1.63.0'
           "$python" -m playwright install --with-deps --only-shell chromium
+          test -x "$SKILLSTORE_TEST_SANDBOX_CHROMIUM"
+          "$SKILLSTORE_TEST_SANDBOX_CHROMIUM" --version
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
             tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py \

@@ -54,3 +54,16 @@ def _browser_server(root):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
+
+
+@pytest.fixture
+def reveal_sections():
+    """Open the product's compact navigation the same way a visitor does."""
+    def reveal(page):
+        if page.evaluate("matchMedia('(max-width: 760px)').matches"):
+            toggle = page.get_by_role('button', name='Sections', exact=True)
+            toggle.wait_for(state='visible')
+            if toggle.get_attribute('aria-expanded') == 'false':
+                toggle.click()
+            page.get_by_role('navigation', name='Registry sections').wait_for(state='visible')
+    return reveal

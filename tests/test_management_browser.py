@@ -11,7 +11,7 @@ from skillstore.server import add_token
 from skillstore.store import LocalStore, make_actor
 
 
-def test_browser_operator_visual_contract(tmp_path, browser_server):
+def test_browser_operator_visual_contract(tmp_path, browser_server, reveal_sections):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     files = {'SKILL.md': (b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False)}
@@ -22,7 +22,7 @@ def test_browser_operator_visual_contract(tmp_path, browser_server):
     with browser_server(store.root) as url:
         with browser_api.sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
-            for width in (320, 390, 1440):
+            for width in (320, 390, 411, 749, 1280, 1440):
                 page = browser.new_page(viewport={'width': width, 'height': 844}, color_scheme='dark')
                 page.set_default_timeout(5000)
                 page.goto(url)
@@ -33,23 +33,50 @@ def test_browser_operator_visual_contract(tmp_path, browser_server):
                 page.get_by_label('Skillstore access token').fill(reviewer)
                 page.get_by_role('button', name='Connect', exact=True).click()
                 browser_api.expect(page.get_by_role('heading', name='Skill catalog')).to_be_visible()
-                nav = page.get_by_role('navigation', name='Registry sections')
+                nav = page.locator('#tabs')
+                toggle = page.get_by_role('button', name='Sections', exact=True)
+                if width <= 760:
+                    browser_api.expect(toggle).to_be_visible()
+                    browser_api.expect(toggle).to_have_attribute('aria-expanded', 'false')
+                    browser_api.expect(nav).not_to_be_visible()
+                    assert toggle.bounding_box()['height'] >= 44
+                    assert page.evaluate("document.querySelector('.sidebar').offsetHeight + document.querySelector('.topbar').offsetHeight") <= (180 if width == 320 else 135)
+                    toggle.focus()
+                    page.keyboard.press('Enter')
+                    browser_api.expect(nav).to_be_visible()
+                    page.keyboard.press('Tab')
+                    browser_api.expect(nav.locator('[data-section="catalog"]')).to_be_focused()
+                    page.keyboard.press('Escape')
+                    browser_api.expect(nav).not_to_be_visible()
+                    browser_api.expect(toggle).to_be_focused()
+                    reveal_sections(page)
+                else:
+                    browser_api.expect(toggle).not_to_be_visible()
+                    browser_api.expect(nav).to_be_visible()
                 catalog = nav.locator('[data-section="catalog"]')
                 browser_api.expect(catalog).to_have_attribute('aria-pressed', 'true')
-                assert catalog.evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(232, 243, 239)'
+                assert catalog.evaluate("el => getComputedStyle(el).backgroundColor") == 'rgb(36, 71, 64)'
+                assert catalog.evaluate("el => getComputedStyle(el).color") == 'rgb(255, 255, 255)'
+                assert nav.locator('button:visible').evaluate_all("els => els.every(el => el.getBoundingClientRect().height >= 44)")
                 nav_box = nav.bounding_box()
                 view_box = page.get_by_role('region', name='Registry content').bounding_box()
                 assert nav_box is not None and view_box is not None
-                if width >= 1024:
+                if width > 760:
                     assert nav_box['x'] + nav_box['width'] < view_box['x']
-                    assert nav.evaluate("el => getComputedStyle(el).position") == 'sticky'
+                    assert nav.evaluate("el => getComputedStyle(el.closest('.sidebar')).position") == 'sticky'
                 else:
                     assert nav_box['y'] + nav_box['height'] < view_box['y']
                     assert nav_box['x'] + nav_box['width'] <= width
-                proposals = nav.get_by_role('button', name='Proposals', exact=True)
+                proposals = nav.locator('[data-section="proposals"]')
                 proposals.click()
                 browser_api.expect(proposals).to_have_attribute('aria-pressed', 'true')
                 browser_api.expect(page.get_by_role('heading', name='Proposal queue')).to_be_visible()
+                assert page.locator('#current-section').text_content() == 'Proposal queue'
+                if width <= 760:
+                    browser_api.expect(nav).not_to_be_visible()
+                    browser_api.expect(toggle).to_have_attribute('aria-expanded', 'false')
+                    browser_api.expect(page.get_by_role('heading', name='Proposal queue')).to_be_focused()
+                    reveal_sections(page)
                 catalog.click()
                 page.get_by_label('Include unreviewed').check()
                 page.get_by_role('button', name='Apply filters').click()
@@ -152,7 +179,7 @@ def test_browser_catalog_can_clear_a_search_with_no_matches(tmp_path, browser_se
             browser.close()
 
 
-def test_browser_empty_catalog_and_named_review_queues(tmp_path, browser_server):
+def test_browser_empty_catalog_and_named_review_queues(tmp_path, browser_server, reveal_sections):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     tokens = [(False, add_token(store.root, 'reader')), (True, add_token(store.root, 'reviewer'))]
@@ -183,18 +210,19 @@ def test_browser_empty_catalog_and_named_review_queues(tmp_path, browser_server)
                 api.expect(page.get_by_role('heading', name='No reviewed skills yet', exact=True)).to_be_visible()
                 api.expect(query).to_have_value('')
                 api.expect(include).not_to_be_checked()
-                nav = page.get_by_role('navigation', name='Registry sections')
+                nav = page.locator('#tabs')
                 for label, section in (
                     ('Catalog release review', 'administration'),
                     ('Agent revision review', 'tracked-review'),
                 ):
+                    reveal_sections(page)
                     button = nav.get_by_role('button', name=label, exact=True)
                     if reviewer:
                         api.expect(button).to_be_visible()
                         button.click()
-                        api.expect(button).to_have_attribute('aria-pressed', 'true')
+                        api.expect(nav.locator(f'[data-section="{section}"]')).to_have_attribute('aria-pressed', 'true')
                         api.expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
-                        api.expect(nav.get_by_role('button', name='Global catalog', exact=True)).to_have_attribute(
+                        api.expect(nav.locator('[data-section="catalog"]')).to_have_attribute(
                             'aria-pressed', 'false')
                     else:
                         api.expect(button).to_have_count(0)
@@ -203,7 +231,7 @@ def test_browser_empty_catalog_and_named_review_queues(tmp_path, browser_server)
             browser.close()
 
 
-def test_browser_review_and_withdraw(tmp_path, browser_server):
+def test_browser_review_and_withdraw(tmp_path, browser_server, reveal_sections):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     files = {'SKILL.md': (b'---\nname: sample-skill\ndescription: A browser test skill.\n---\n# Test skill\n', False)}
@@ -245,6 +273,7 @@ def test_browser_review_and_withdraw(tmp_path, browser_server):
             assert store.release('sample-skill', '1.0.0')['status'] == 'reviewed'
             proposed = {'SKILL.md': (files['SKILL.md'][0] + b'\nProposed clarification.\n', False)}
             proposal = store.propose(pkg.pack(proposed), 'sample-skill', make_actor('author'), 'Test change')
+            reveal_sections(page)
             page.get_by_role('button', name='Proposals', exact=True).click()
             page.get_by_role('button', name='Review proposal').click()
             page.get_by_role('button', name='Show proposed changes').click()
@@ -255,6 +284,7 @@ def test_browser_review_and_withdraw(tmp_path, browser_server):
             form.get_by_role('button', name='Reject proposal').click()
             browser_api.expect(page.locator('#status')).to_have_text('Registry updated.')
             assert store.proposal(proposal['id'])['status'] == 'rejected'
+            reveal_sections(page)
             page.get_by_role('navigation', name='Registry sections').locator('[data-section="catalog"]').click()
             page.get_by_role('button', name='View skill').click()
             page.locator('summary', has_text='Withdraw release').click()
@@ -270,7 +300,7 @@ def test_browser_review_and_withdraw(tmp_path, browser_server):
 
 
 
-def test_browser_publishes_package_and_proposal_with_review(tmp_path, browser_server):
+def test_browser_publishes_package_and_proposal_with_review(tmp_path, browser_server, reveal_sections):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     author = add_token(store.root, 'author')
@@ -358,6 +388,7 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path, browser_se
 
             page.get_by_role('button', name='Disconnect').click()
             connect(reviewer)
+            reveal_sections(page)
             page.get_by_role('button', name='Proposals', exact=True).click()
             page.get_by_role('button', name='Review proposal').click()
             page.get_by_role('button', name='Show proposed changes').click()
@@ -369,6 +400,7 @@ def test_browser_publishes_package_and_proposal_with_review(tmp_path, browser_se
             published = store.release('sample-skill', '1.1.0')
             assert published['status'] == 'reviewed'
             assert published['provenance']['origin']['proposal_id'] == record['id']
+            reveal_sections(page)
             page.get_by_role('button', name='Global catalog', exact=True).click()
             page.get_by_role('button', name='View skill').click()
             row = page.get_by_role('heading', name='1.1.0 · reviewed').locator('xpath=..')
@@ -806,7 +838,15 @@ def test_browser_keyboard_focus_after_connect_and_filter(tmp_path, width, browse
             token.press('Tab')
             page.keyboard.press('Enter')
             browser_api.expect(status).to_contain_text('0 skills found.')
-            browser_api.expect(page.get_by_role('button', name='Global catalog', exact=True)).to_be_focused()
+            if width <= 760:
+                toggle = page.get_by_role('button', name='Sections', exact=True)
+                browser_api.expect(toggle).to_be_focused()
+                page.keyboard.press('Enter')
+                browser_api.expect(page.locator('#tabs')).to_be_visible()
+                page.keyboard.press('Escape')
+                browser_api.expect(toggle).to_be_focused()
+            else:
+                browser_api.expect(page.get_by_role('button', name='Global catalog', exact=True)).to_be_focused()
 
             filters = page.get_by_role('button', name='Apply filters')
             page.get_by_label('Include unreviewed').press('Tab')
@@ -892,7 +932,7 @@ def test_browser_improvement_draft_requires_discard_confirmation(tmp_path, brows
             browser.close()
 
 
-def test_browser_review_controls_follow_registry_role(tmp_path, browser_server):
+def test_browser_review_controls_follow_registry_role(tmp_path, browser_server, reveal_sections):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
 
@@ -925,6 +965,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path, browser_server):
                     page.goto(url)
                     page.get_by_label('Skillstore access token').fill(token)
                     page.get_by_role('button', name='Connect', exact=True).click()
+                    reveal_sections(page)
                     page.get_by_role('button', name='Proposals', exact=True).click()
                     page.get_by_role('button', name='Review proposal' if reviewer else 'View proposal').click()
                     dialog = page.locator('#detail')
@@ -935,6 +976,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path, browser_server):
                     api.expect(dialog.get_by_text('Read-only: only reviewers can decide this proposal.')).to_have_count(
                         int(not reviewer))
                     dialog.get_by_role('button', name='Close', exact=True).click()
+                    reveal_sections(page)
                     page.get_by_role('button', name='Global catalog', exact=True).click()
                     page.get_by_label('Include unreviewed').check()
                     page.get_by_role('button', name='Apply filters').click()
@@ -954,7 +996,7 @@ def test_browser_review_controls_follow_registry_role(tmp_path, browser_server):
         assert store.proposal(proposal['id'])['status'] == 'open'
 
 
-def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path, browser_server):
+def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path, browser_server, reveal_sections):
     api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     proposals = {}
@@ -977,6 +1019,7 @@ def test_browser_proposal_queue_empty_recovery_and_review_keep_filters(tmp_path,
             page.goto(url)
             page.get_by_label('Skillstore access token').fill(token)
             page.get_by_role('button', name='Connect', exact=True).click()
+            reveal_sections(page)
             page.get_by_role('button', name='Proposals', exact=True).click()
             query = page.get_by_label('Skill name')
             open_only = page.get_by_label('Open only')
@@ -1116,3 +1159,144 @@ def test_browser_mobile_release_upload_error_is_visible_and_retryable(tmp_path, 
             assert accepted == [(200, True)]
             assert store.release('sample-skill', '2.1.0') == written
             browser.close()
+
+
+def test_browser_activity_and_registry_readable_records_preserve_exact_rpc(tmp_path, browser_server, reveal_sections):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    files = {'SKILL.md': (b'---\nname: activity-fixture\ndescription: Readable activity fixture.\n---\n# Test\n', False)}
+    store.submit(pkg.pack(files), '1.0.0', make_actor('author'))
+    store.review('activity-fixture', '1.0.0', 'approve', make_actor('reviewer'))
+    key = add_token(store.root, 'reviewer')
+
+    def rpc_result(response, method):
+        return response.ok and response.request.method == 'POST' and (
+            response.url.endswith('/v1/rpc') or response.url.endswith('/v1/browser/rpc')
+        ) and response.request.post_data_json.get('method') == method
+
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_SANDBOX_CHROMIUM', os.getenv('SKILLSTORE_TEST_CHROMIUM')), chromium_sandbox=True) as browser:
+            for width in (390, 1280):
+                page = browser.new_page(viewport={'width': width, 'height': 844})
+                page.goto(url)
+                page.get_by_label('Skillstore access token').fill(key)
+                with page.expect_response(lambda r: rpc_result(r, 'info')) as info:
+                    page.get_by_role('button', name='Connect', exact=True).click()
+                expected_info = info.value.json()['result']
+                api.expect(page.get_by_role('heading', name='activity-fixture')).to_be_visible()
+                with page.expect_response(lambda r: rpc_result(r, 'audit')) as audit:
+                    reveal_sections(page)
+                    page.get_by_role('button', name='Activity', exact=True).click()
+                expected_events = audit.value.json()['result']
+                api.expect(page.get_by_role('heading', name='Skill release approved')).to_be_visible()
+                entries = page.locator('.activity-entry')
+                api.expect(entries).to_have_count(len(expected_events))
+                assert entries.first.locator('h3').inner_text() == 'Skill release approved'
+                first = entries.first.get_by_text('View exact event record', exact=True)
+                first.click()
+                assert json.loads(entries.first.locator('pre').inner_text()) == expected_events[-1]
+                page.get_by_text('View exact recent event response', exact=True).click()
+                assert json.loads(page.locator('#view > details pre').inner_text()) == expected_events
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                reveal_sections(page)
+                page.get_by_role('button', name='Registry', exact=True).click()
+                api.expect(page.get_by_text('Registered skills', exact=True)).to_be_visible()
+                page.get_by_text('View exact registry information and policy', exact=True).click()
+                assert json.loads(page.locator('.registry-detail pre').inner_text()) == expected_info
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                page.close()
+
+
+def test_browser_compact_sections_preserve_focus_roles_and_first_card(tmp_path, browser_server, reveal_sections):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    files = {'SKILL.md': (b'---\nname: compact-card\ndescription: A small reviewed skill for the compact workspace.\n---\n# Fixture\n', False)}
+    store.submit(pkg.pack(files), '1.0.0', make_actor('author'))
+    store.review('compact-card', '1.0.0', 'approve', make_actor('reviewer'))
+    reviewer = add_token(store.root, 'reviewer')
+    reader = add_token(store.root, 'reader')
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_SANDBOX_CHROMIUM', os.getenv('SKILLSTORE_TEST_CHROMIUM')), chromium_sandbox=True) as browser:
+            page = browser.new_page(viewport={'width': 411, 'height': 814})
+            page.goto(url)
+            page.get_by_label('Skillstore access token').fill(reviewer)
+            page.get_by_role('button', name='Connect', exact=True).click()
+            api.expect(page.get_by_role('heading', name='compact-card')).to_be_visible()
+            toggle = page.get_by_role('button', name='Sections', exact=True)
+            nav = page.locator('#tabs')
+            api.expect(toggle).to_be_focused()
+            api.expect(nav).not_to_be_visible()
+            first_action = page.get_by_role('button', name='View skill')
+            bounds = first_action.bounding_box()
+            assert bounds['y'] >= 0 and bounds['y'] + bounds['height'] <= 814 - 24
+            assert bounds['height'] >= 44
+            page.keyboard.press('Enter')
+            api.expect(nav).to_be_visible()
+            api.expect(nav.get_by_role('button', name='Catalog release review', exact=True)).to_be_visible()
+            page.keyboard.press('Escape')
+            api.expect(toggle).to_be_focused()
+
+            # Like unfolding to desktop and folding back: the hidden control
+            # never traps keyboard focus, nor does the previous open state persist.
+            page.set_viewport_size({'width': 1280, 'height': 800})
+            api.expect(toggle).not_to_be_visible()
+            api.expect(nav.locator('[data-section="catalog"]')).to_be_focused()
+            page.set_viewport_size({'width': 749, 'height': 654})
+            api.expect(toggle).to_be_focused()
+            api.expect(toggle).to_have_attribute('aria-expanded', 'false')
+            api.expect(nav).not_to_be_visible()
+            page.keyboard.press('Enter')
+            nav.get_by_role('button', name='Catalog release review', exact=True).click()
+            api.expect(page.get_by_role('heading', name='Catalog release review', exact=True)).to_be_focused()
+            api.expect(nav).not_to_be_visible()
+            page.set_viewport_size({'width': 411, 'height': 814})
+            api.expect(page.get_by_role('button', name='Disconnect', exact=True)).to_be_visible()
+            page.get_by_role('button', name='Disconnect', exact=True).click()
+            api.expect(page.get_by_label('Skillstore access token')).to_be_focused()
+            page.get_by_label('Skillstore access token').fill(reader)
+            page.get_by_role('button', name='Connect', exact=True).click()
+            api.expect(first_action).to_be_visible()
+            api.expect(toggle).to_have_attribute('aria-expanded', 'false')
+            reveal_sections(page)
+            # With navigation actually revealed, reader-only absence is an
+            # authority check, not an accidental consequence of the disclosure.
+            api.expect(nav.get_by_role('button', name='Catalog release review', exact=True)).to_have_count(0)
+            api.expect(nav.get_by_role('button', name='Agent revision review', exact=True)).to_have_count(0)
+            api.expect(nav.get_by_role('button', name='Global catalog', exact=True)).to_be_visible()
+            nav.get_by_role('button', name='Global catalog', exact=True).click()
+            query = page.get_by_label('Name or description')
+            query.fill('draft filter')
+            query.focus()
+            page.set_viewport_size({'width': 1280, 'height': 800})
+            api.expect(query).to_be_focused()
+            page.set_viewport_size({'width': 411, 'height': 814})
+            api.expect(query).to_be_focused()
+            api.expect(query).to_have_value('draft filter')
+            api.expect(toggle).to_have_attribute('aria-expanded', 'false')
+            page.close()
+
+
+def test_browser_explicit_navigation_blur_does_not_restore_focus_on_resize(tmp_path, browser_server):
+    api = pytest.importorskip('playwright.sync_api')
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = add_token(store.root, 'reviewer')
+    with browser_server(store.root) as url, api.sync_playwright() as pw:
+        with pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_SANDBOX_CHROMIUM', os.getenv('SKILLSTORE_TEST_CHROMIUM')), chromium_sandbox=True) as browser:
+            page = browser.new_page(viewport={'width': 411, 'height': 814})
+            page.goto(url)
+            page.get_by_label('Skillstore access token').fill(token)
+            page.get_by_role('button', name='Connect', exact=True).click()
+            toggle = page.get_by_role('button', name='Sections', exact=True)
+            api.expect(toggle).to_be_focused()
+            toggle.evaluate('node => node.blur()')
+            assert page.evaluate('document.activeElement === document.body')
+            page.set_viewport_size({'width': 1280, 'height': 800})
+            page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+            assert page.evaluate('document.activeElement === document.body')
+            catalog = page.locator('#tabs [data-section="catalog"]')
+            catalog.focus()
+            catalog.evaluate('node => node.blur()')
+            assert page.evaluate('document.activeElement === document.body')
+            page.set_viewport_size({'width': 411, 'height': 814})
+            page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+            assert page.evaluate('document.activeElement === document.body')

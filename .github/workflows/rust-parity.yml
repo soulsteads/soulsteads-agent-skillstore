@@ -125,10 +125,15 @@ jobs:
         if: runner.os == 'Linux'
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/skillstore-rust-chromium
+          # Stock Ubuntu permits sandboxed Chrome through its installed profile.
+          # Keep the existing Playwright browser for all other test cases.
+          SKILLSTORE_TEST_SANDBOX_CHROMIUM: /opt/google/chrome/chrome
         run: |
           set -eu
           python -m pip install 'pytest==9.0.2' 'playwright==1.63.0'
           python -m playwright install --with-deps --only-shell chromium
+          test -x "$SKILLSTORE_TEST_SANDBOX_CHROMIUM"
+          "$SKILLSTORE_TEST_SANDBOX_CHROMIUM" --version
           TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           export TMPDIR
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/release/skillstore-rust"

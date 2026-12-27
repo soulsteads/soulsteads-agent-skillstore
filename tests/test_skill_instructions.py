@@ -128,7 +128,7 @@ def launch(pw):
 
 
 @pytest.mark.parametrize("width", [320, 390, 1440])
-def test_browser_first_pending_and_reviewed_instructions(stored, width):
+def test_browser_first_pending_and_reviewed_instructions(stored, width, reveal_sections):
     api = pytest.importorskip("playwright.sync_api")
     url, _, _, tokens, _, (_, _, _, exact) = stored
     with api.sync_playwright() as pw:
@@ -143,6 +143,7 @@ def test_browser_first_pending_and_reviewed_instructions(stored, width):
 
         page.on("request", record)
         connect(page, url, tokens["reviewer"])
+        reveal_sections(page)
         page.get_by_role("button", name="Agent revision review", exact=True).click()
         page.get_by_role("button", name="Open agent review", exact=True).click()
         dialog = page.get_by_role("dialog")
@@ -169,6 +170,13 @@ def test_browser_first_pending_and_reviewed_instructions(stored, width):
         assert page.locator("dialog").evaluate("node => node.scrollWidth <= node.clientWidth + 1")
         page.keyboard.press("Escape")
         api.expect(dialog).not_to_be_visible()
+        reveal_sections(page)
+        if width == 390 and browser.browser_type.name == "chromium":
+            assert page.evaluate("() => visualViewport.scale") == 1.25
+            assert page.locator('#sections-toggle').evaluate('''button => {
+                const rect = button.getBoundingClientRect(), viewport = window.visualViewport;
+                return rect.left >= viewport.offsetLeft && rect.right <= viewport.offsetLeft + viewport.width + 1;
+            }''')
         page.get_by_role("button", name="Global catalog", exact=True).click()
         page.get_by_role("article").filter(has=page.get_by_role("heading", name="catalog-skill", exact=True)
                                           ).get_by_role("button", name="View skill").click()
