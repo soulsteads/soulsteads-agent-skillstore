@@ -40,6 +40,8 @@ pub mod mcp_http_rpc;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mcp_http_transport;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mcp_json_span;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mcp_local;
 pub mod mcp_skills;
 pub mod mcp_stdio;

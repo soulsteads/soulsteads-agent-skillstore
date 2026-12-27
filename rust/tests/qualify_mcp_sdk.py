@@ -121,6 +121,9 @@ async def http(url, token, store, reviewed):
             "octal": 63,
             "unsigned_max": 18446744073709551615,
             "quoted_above": "18446744073709551616",
+            "exact": [18446744073709551617, -9223372036854775809, int("7" * 4500, 8)],
+            "ordinary_object": {"$serde_json::private::Number": "7"},
+            "ordinary_raw_key": {"$serde_json::private::RawValue": "7"},
             "plain_separator": "1_000",
             "tagged_float": 1250.5,
             "tagged_duration": -12.5,
@@ -131,8 +134,12 @@ async def http(url, token, store, reviewed):
             "ordered": [["first", 1], ["second", 2]],
             "pairs": [["mode", "quick"], ["mode", "full"], [7, True]],
         }
-        assert (await modern("skills/get", uri=uri))["skill"] == expected_skill
-        assert (await modern("skills/list"))["skills"] == json.loads(json.dumps(mcp_skills.call(store, "skills/list", {})["skills"]))
+        got = (await modern("skills/get", uri=uri))["skill"]
+        assert got == expected_skill
+        listed = (await modern("skills/list"))["skills"]
+        assert listed == json.loads(json.dumps(mcp_skills.call(store, "skills/list", {})["skills"]))
+        for item in (got, listed[0]):
+            assert all(type(value) is int for value in item["frontmatter"]["metadata"]["exact"])
         expected = mcp_skills.call(store, "resources/list", {})["resources"]
         observed = (await modern("resources/list"))["resources"]
         assert observed == expected, (observed, expected)
@@ -208,6 +215,9 @@ def main():
                             "  octal: !!int '0o_77'\n"
                             "  unsigned_max: 18446744073709551615\n"
                             "  quoted_above: '18446744073709551616'\n"
+                            f"  exact: [18446744073709551617, -9223372036854775809, 0o{'7' * 4500}]\n"
+                            "  ordinary_object: {'$serde_json::private::Number': '7'}\n"
+                            "  ordinary_raw_key: {'$serde_json::private::RawValue': '7'}\n"
                             "  plain_separator: 1_000\n"
                             "  tagged_float: !!float ' 1_250.5 '\n"
                             "  tagged_duration: !!float '-0:12.5'\n"
