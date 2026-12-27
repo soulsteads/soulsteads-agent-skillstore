@@ -6,6 +6,8 @@ supporting files. A separate per-skill setting sends the next changed revision
 to **Agent revision review** with the version you choose. A reviewer can inspect the
 exact revision and decide whether to release it.
 
+**Choose the behavior separately.** Private sync saves enrolled skill bytes for the agent; a configured review version may additionally submit a pending revision. Review and publication remain independent from both actions.
+
 ## Prepare the registry and profile
 
 1. Create or choose an authenticated Skillstore registry. Use HTTPS for a
@@ -29,6 +31,8 @@ exact revision and decide whether to release it.
    a valid `SKILL.md` whose name matches its enrolled name. A skill in a
    category can use a relative `path`, such as
    `documentation/my-skill`, beneath the selected `skills/` directory.
+
+### Install matching plugin and helper files
 
 Use the plugin and helper from the same Skillstore distribution. The Python
 wheel installs the Hermes plugin under
@@ -58,6 +62,8 @@ plugins:
           my-skill:
             expected_revision: 0
 ```
+
+### Verify the Hermes reconciliation activity
 
 The plugin checks successful, settled Hermes skill edits and completed curator
 runs. A new session and the native plugin idle task reconcile saved changes

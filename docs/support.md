@@ -4,13 +4,14 @@
 
 ## Package limits
 
-- A skill package can contain up to 500 files, including `SKILL.md`.
-- Each file can be at most 5 MiB, and the total uncompressed file content
-  can be at most 20 MiB.
-- The `name` and `description` in `SKILL.md` frontmatter can be at most 64
-  and 1,024 characters, respectively.
-- The HTTP registry accepts request bodies up to 40 MiB. That limit is
-  separate from the package limits and includes the request encoding.
+| Item | Limit |
+| --- | --- |
+| Files per package (including `SKILL.md`) | 500 |
+| Individual file content | 5 MiB |
+| Total uncompressed package file content | 20 MiB |
+| `name` in frontmatter | 64 characters |
+| `description` in frontmatter | 1,024 characters |
+| HTTP request body | 40 MiB including request encoding, separate from package limits |
 
 ## Read the right evidence for the operation
 
@@ -36,22 +37,14 @@ prompt. Each named target below passed install v1, upgrade to v2, rollback to v1
 removal from discovery, and offline restoration to v2 via the named CLI. The
 checker supports exact runtime pins with `--expect-version`.
 
-- **Codex 0.170.0:** project and OS user `.agents/skills`, app-server
-  `skills/list`. The user-scope result must report `scope: user`.
-- **Claude Code 2.1.328:** project and default user `.claude/skills`, SDK
-  initialization catalog. It exposes the scope and description, not the file path.
-- **Hermes (`ae2a81ccc00e9b7c06301523e5bb09608397149c`):** explicit `HERMES_HOME/skills`, native catalog and
-  native file scanner. The legacy in-tree layout could expose rollback snapshots;
-  use external state.
-- **OpenCode 2.3.2:** project `.opencode/skills` and profile
-  `$XDG_CONFIG_HOME/opencode/skills`, native catalog via a private loopback server
-  with visible and hidden controls.
-- **OpenClaw 2026.11.6 (06afb10):** project and profile `skills` directories
-  tested independently. `skills list --json` reports different sources
-  (`openclaw-workspace`, `openclaw-managed`), not file paths. The checker
-  verifies the reported roots and checks visible and hidden controls.
-- **Pi 1.5.2:** project `.agents/skills` and profile `skills` under the explicit
-  agent directory (`PI_CODING_AGENT_DIR`), offline `get_commands` RPC.
+| Exact tested version | Scope checked | Native evidence and caveat |
+| --- | --- | --- |
+| Codex 0.170.0 | Project and OS user `.agents/skills` | App-server `skills/list`; the user-scope result must report `scope: user`. |
+| Claude Code 2.1.328 | Project and default user `.claude/skills` | SDK initialization catalog reports scope and description, not file path. |
+| Hermes (`ae2a81ccc00e9b7c06301523e5bb09608397149c`) | Explicit `HERMES_HOME/skills` | Native catalog and native file scanner; legacy in-tree layout could expose rollback snapshots, so use external state. |
+| OpenCode 2.3.2 | Project `.opencode/skills` and profile `$XDG_CONFIG_HOME/opencode/skills` | Native catalog via private loopback server, with visible and hidden controls. |
+| OpenClaw 2026.11.6 (06afb10) | Project and profile `skills` independently | `skills list --json` reports sources `openclaw-workspace` and `openclaw-managed`, not paths; checker verifies reported roots and visible/hidden controls. |
+| Pi 1.5.2 | Project `.agents/skills` and profile `skills` under explicit `PI_CODING_AGENT_DIR` | Offline `get_commands` RPC. |
 
 These are tested versions, not minimum versions or guarantees of hot reload,
 model behavior, or native MCP configuration. They do not authorize an update
@@ -91,6 +84,8 @@ python -B scripts/qualify_discovery.py --state "$scratch/openclaw" --openclaw /p
 python -B scripts/qualify_discovery.py --state "$scratch/hermes" \
   --hermes-python /path/to/hermes/venv/bin/python --hermes-source /path/to/hermes/source
 ```
+
+### Read the result and evidence
 
 The command checks discovery after installing v1, upgrading to v2, and rolling
 back to v1 through the named CLI. Add `--full-lifecycle` for uninstall and offline

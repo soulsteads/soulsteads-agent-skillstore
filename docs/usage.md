@@ -22,7 +22,19 @@ than generic target management. The architecture explains these boundaries;
 this guide carries the operator procedures, and [support](support.md) records
 the tested versions and qualification limits.
 
+## Find the next step
+
+| Task | Section |
+| --- | --- |
+| Run and secure a registry | [Shared registries](#shared-registries), [background listener](#background-listener) |
+| Connect native tools | [MCP](#mcp), [native targets](#native-targets), [tracked Agent Homes](#tracked-agent-homes) |
+| Save private skill history | [Tracking-only mode](#tracking-only-mode), [agent skills](#agent-skills-and-global-approval), [automatic sync](#automatically-save-skill-changes) |
+| Review and adopt changes | [Track from Git](#track-skills-from-git), [updates and proposals](#updates-proposals-and-sessions) |
+| Restore or investigate a failure | [Recovery and backup](#recovery-and-backup) |
+
 ## Shared registries
+
+### Create a private registry and separate access tokens
 
 Directory access is a trusted local administration boundary: `--actor` is a
 declared identity, not authentication. For clients that must not impersonate a
@@ -39,6 +51,8 @@ soulsteads-skillstore --store ./registry --kind agent token agent --token-file .
 soulsteads-skillstore --store ./registry --kind human token local-reviewer --token-file ./reviewer.token
 soulsteads-skillstore --store ./registry serve --host 127.0.0.1 --port 8765 --private-read
 ```
+
+### Verify the agent connection
 
 In a second terminal, from the same directory, pass the token file's contents
 to this command only. Run this with shell tracing off (`set +x`):
@@ -73,6 +87,8 @@ Omitting `--private-read` permits anonymous inspection, including pending
 candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Background listener
+
+### Prepare a service without provisioning a registry
 
 `service install` writes one new service definition for the foreground registry
 listener. It always uses an explicit absolute existing `--store` directory and
@@ -111,6 +127,8 @@ systemctl --user daemon-reload
 systemctl --user enable --now soulsteads-agent-skillstore.service
 ```
 
+#### Linux system service
+
 For a system listener, use a dedicated pre-existing non-root account. The unit
 is installed under the fixed root-protected `/etc/systemd/system/` directory;
 the registry directory must already be accessible to the selected account.
@@ -133,6 +151,8 @@ The generated unit is intentionally token-free; manage registry tokens through
 the normal CLI and private files, not `Environment=` values in the unit.
 
 ### Browse the registry in a browser
+
+#### Connect to the browser catalog
 
 Open the registry's HTTPS root URL and enter a Skillstore access token.
 
@@ -183,15 +203,23 @@ service over HTTPS or on localhost, the dashboard reconnects after a refresh in
 the same tab. It uses a separate HttpOnly cookie for up to eight hours, not a
 saved access token. Select **Disconnect** to end the browser session and clear
 the displayed data. Restarting the service or revoking the access token also ends
-the session. The Rust preview still keeps its bearer connection in memory only.
+the session. The published Rust preview `rust-v0.2.0-beta.1` keeps its bearer
+connection in memory only. The current native candidate built from source adds
+process-local browser sessions with the same reload, restart and revocation
+boundaries; see the [Rust candidate guide](../rust/README.md).
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
 for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
-RPC and health paths. For Python browser sessions, also forward POST requests to
+RPC and health paths. For Python browser sessions or the current native
+candidate built from source, also forward POST requests to
 `/v1/browser/session`, `/v1/browser/rpc`, and `/v1/browser/logout` on the same
 origin. Keep the existing network restrictions and authentication.
 
 ## MCP
+
+Choose local stdio for operations on the agent's selected skills directory. Use a remote read-only MCP listener only for catalog discovery; it is separate from the registry RPC.
+
+### Local stdio connection
 
 For MCP, launch `soulsteads-skillstore --store PATH_OR_URL mcp --target SKILLS_DIRECTORY`
 as a stdio server using your harness's supported native configuration. It offers
@@ -236,6 +264,8 @@ body. Discovery and `tools/list` return private cache hints. The listener also
 keeps the existing legacy Streamable HTTP handshake for clients that negotiate
 an earlier supported protocol revision; it never creates MCP sessions.
 
+#### Optional: serve reviewed skill files over MCP
+
 To serve reviewed skill files to clients that support the
 [Skills over MCP beta extension](https://modelcontextprotocol.io/extensions/skills/overview),
 opt in on the same listener:
@@ -262,6 +292,8 @@ The extension requires a `2026-07-28` connection. Packages that exceed the
 extension's size limit or cannot be represented as a bounded JSON manifest are
 not exposed through it. Without `--skills`, clients continue to see just the
 two read-only catalog tools.
+
+#### Verify the native client connection
 
 In Hermes, put the token in the profile's private `.env` as
 `SKILLSTORE_MCP_TOKEN` and add this entry to `config.yaml`:
@@ -433,6 +465,8 @@ Do not use a tracking snapshot as a managed-target rollback: tracking recovery
 creates a new directory for inspection, while rollback replaces one clean,
 owned managed target from its retained local snapshot.
 
+### Create and restore private snapshots
+
 Make a dedicated owner-only snapshot directory and a separate private parent
 for recoveries. Use absolute paths and point `--skills-root` at the **skills
 directory itself**, not the containing profile, home, or project. For Hermes
@@ -449,6 +483,8 @@ soulsteads-skillstore tracking --directory "$HOME/skill-snapshots" restore "$SNA
   --output "$HOME/skill-recoveries/recovered-skills"
 ```
 
+### Check the recovery copy
+
 Each backup makes a new owner-only archive. Keep one snapshot directory per
 skills tree so their histories stay separate. `list` shows IDs, timestamps,
 recorded digests and archive sizes, newest first; it does not verify archive
@@ -457,6 +493,8 @@ and writes a new `recovered-skills/skills` tree. It does not merge into a live
 profile or overwrite an existing directory. Inspect the recovered files before
 moving them into use. Preserve the original snapshot ID if you copy an archive
 to another private location; keep its filename unchanged.
+
+### Keep the archive private
 
 Only ordinary files and directories in the selected tree are backed up.
 Legacy `.skillstore` state at the root is excluded and unsafe entries such as
@@ -473,6 +511,8 @@ operator token to manage any agent's library. A reviewer token without that
 grant can only see revisions explicitly submitted for review, not the agent's
 library. These checks apply to the HTTP API even if anonymous global reads are
 enabled. The `--actor` option cannot select another identity over HTTP.
+
+### Provision the intended operator
 
 From the registry host, mint the operator token into a new private file:
 
@@ -589,6 +629,8 @@ backups separate from version-controlled skills.
 
 ## Native targets
 
+### Plan the target before changing files
+
 Use `target` to print a JSON plan with the harness, scope, absolute root,
 absolute target, and `managed_install` flag. Supply an existing directory
 other than `/`. Named paths reject `..`, symlinks, and non-directory path
@@ -600,6 +642,8 @@ soulsteads-skillstore target --harness codex --scope project --root .
 soulsteads-skillstore --store ./registry install demo-skill --version 1.0.0 \
   --harness codex --scope project --root .
 ```
+
+### Supported target directories
 
 | Harness ID | Scope | Supply as `--root` | Directory under root | `managed_install` |
 | --- | --- | --- | --- | --- |
@@ -650,6 +694,8 @@ content and approves the exact digest; then an operator previews and adopts an
 exact reviewed version in one selected target. No registry action polls, pushes,
 or installs a later version automatically.
 
+#### Prepare for a safe target change
+
 Before a target change, stop every real skill consumer, check `status`, and
 resolve any pending target transaction. `session-begin`/`session-end` add a
 separate registration guard for cooperating consumers; they do not discover an
@@ -658,6 +704,8 @@ removal, and state migration are refused. After process loss, inspect the
 consumer and use `session-end` only once it is stopped. Keep local edits in a
 separate copy before an install or rollback; Skillstore refuses to overwrite
 them rather than guessing which bytes should win.
+
+#### Inspect, review and adopt an exact version
 
 Submit a new version, have a different authorized human reviewer approve it,
 then preview and install it selectively. `install` targets one exact version;
@@ -672,6 +720,8 @@ to retain the rejected proposal without releasing it. Agent identities cannot
 approve proposals or versions. `withdraw NAME VERSION --reason TEXT` prevents
 new installation of a reviewed version while retaining evidence.
 
+#### Track active consumers
+
 `session-begin LABEL --target DIR` registers use of a target and returns an ID.
 Install, rollback, removal, and state migration are refused while any registered
 session remains active.
@@ -681,6 +731,17 @@ registration is deliberately retained after process loss; inspect `status` and
 end it explicitly only when its consumer is stopped.
 
 ## Recovery and backup
+
+Choose your recovery path before touching private state.
+
+| What you need to recover | Use |
+| --- | --- |
+| A separate private skills copy | [Tracking-only mode](#tracking-only-mode) or [Hermes archive](#back-up-one-hermes-profiles-skills). |
+| A clean managed target's previous installed version | [Managed rollback](#recover-a-managed-target-or-registry). |
+| An interrupted install or remove | Inspect the managed target's retained transaction and run the normal recovery checks. |
+| Interrupted registry review/publication metadata | Reopen the registry and inspect its own write-ahead recovery. |
+
+These paths are not interchangeable: a private archive is not a reviewed package.
 
 ### Back up one Hermes profile's skills
 
@@ -751,6 +812,8 @@ never overwrites a live skill. To let the agent itself create backups, set
 `agent_backup: true` and reload the plugin. This exposes only the no-argument
 `skillstore_backup_skills` tool. Restore remains a terminal command.
 
+#### Configure an optional automatic archive
+
 To keep backups automatically, give each opted-in profile a **separate** private
 `backup_dir`, set `auto_backup: true`, and reload the plugin. No model tool or
 MCP server is needed. The plugin checks the local profile skills after a
@@ -776,6 +839,8 @@ soulsteads-skillstore backup-hermes --profile-root /path/to/hermes-profile \
   --if-changed-to /path/to/private-backups
 ```
 
+#### Diagnose a failed automatic backup
+
 A hook checks synchronously, with a 30-second subprocess limit. Backup errors
 are logged and do not undo or fail a Hermes skill edit. Automatic backups need
 an atomic no-replace rename on the destination filesystem (supported on Linux
@@ -783,6 +848,8 @@ and macOS); they refuse to publish if it is unavailable. Failed attempts can
 leave owner-only `.skillstore-auto-backup-*.partial` files. After three such
 files, stop backup writers and inspect the partials. Move aside only ordinary,
 single-link partials before retrying; do not remove verified archives.
+
+#### Handle a verified legacy extra link
 
 An archive made by an earlier hard-link-based build can still have an extra
 staging link, even if the partial was moved elsewhere on the same filesystem.
@@ -808,6 +875,8 @@ from a `backup-hermes` archive: it resumes a locally managed target operation
 or restores its retained target history. It does not obtain a newer registry
 release and it does not make an archive a reviewed package.
 
+#### Restore or remove one managed version
+
 `rollback NAME VERSION --target DIR` restores an earlier local snapshot, including
 its recorded provenance, without contacting the registry. Local edits still
 block replacement: preserve them first. History is retained, including the bad
@@ -819,6 +888,8 @@ version and prior history. `status` shows it under `removed`, and `rollback`
 can restore any retained version without contacting the registry. Removal
 refuses unowned files, local edits and active registrations.
 
+#### Recover the correct transaction
+
 Interrupted install/update/removal operations retain `transaction.json` in the
 state directory and any staged or previous trees. The next target operation
 verifies digests and completes that transaction. It refuses conflicting edits
@@ -829,6 +900,8 @@ These are separate recovery domains: target `transaction.json` protects a
 selected local skills directory, while the store journal protects registry
 metadata. Any failed mutation in either domain may have taken effect: inspect
 the applicable target or store before retrying.
+
+#### Back up or restore a consistent store and target
 
 `status` does not initialize an unused target. On an existing managed target it
 can complete an interrupted transaction. Stop clients and the registry server

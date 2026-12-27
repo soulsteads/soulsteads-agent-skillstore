@@ -3,6 +3,8 @@
 Python remains the supported implementation. The native candidate is built
 and tested alongside it and does not replace the existing command or service.
 
+Choose this candidate only to evaluate native compatibility in a separate registry. For the supported Python installation, use the [stable quickstart](../docs/quickstart.md); see [release channels](../docs/release-channels.md) for exact public preview assets.
+
 ## Try it locally
 
 From the repository root, build the candidate and use a disposable registry:
@@ -17,9 +19,12 @@ submissions, reviews and proposals, managed installs and offline rollback,
 private revision history and release tickets, and Hermes/tracking backups. It
 can serve the existing web client, including sign-in across page reloads.
 Browser sessions are process-local: a restart requires a new sign-in, and
-revoking the underlying token also ends its sessions. MCP stdio and Streamable HTTP both use
-the official Rust SDK, with Skillstore handling its own permission checks. Its service command renders or writes configuration without
-starting a user service.
+revoking the underlying token also ends its sessions. Browser session
+credentials are limited to the dedicated browser endpoints; regular bearer
+RPC and MCP do not accept that cookie. MCP stdio and Streamable HTTP both use the
+official Rust SDK, with Skillstore handling its own permission checks. The
+service command renders or writes configuration without starting a user
+service.
 
 ## Qualification
 
@@ -31,13 +36,25 @@ python3 -B rust/tests/parity.py
 CI runs the Python comparison suite and qualifies the optimized native
 archives on Linux and macOS. Real MCP clients verify both transports against a
 fresh native registry. Python is a separate test oracle; the native executable
-does not invoke it. CI also runs a disposable Python → Rust → Python rehearsal
-with the published Python `v0.3.0` wheel and the packaged Rust binary.
+does not invoke it. Qualification depends on the results of each specific
+platform job, not merely its inclusion in the CI matrix.
+
+### Rehearse a bounded registry cutover
+
+CI also runs a disposable Python → Rust → Python rehearsal using the
+checksum-pinned published Python `v0.3.0` wheel and the packaged Rust binary.
+It checks the registry, private read-token continuity and revocation, managed
+install history, offline rollback, and resumed publication. This is a
+controlled compatibility check, not a production migration, universal
+compatibility guarantee, or a switch of an installed service.
+
 The isolated published-Python listener fixture normalizes only the literal
 loopback address's local server name to exclude runner reverse-DNS latency
 from this rehearsal. It does not change the installed wheel, listener binding,
 authenticated RPCs or registry behavior, or certify startup under arbitrary
 name-service delays.
+
+### Build a separate candidate artifact
 
 To assemble a local, unshipped Linux or macOS test archive from an already built
 executable, pass its absolute path and an existing private output directory to
@@ -47,6 +64,8 @@ CLI. On Linux, `rust/scripts/package-candidate-deb.sh` also builds an opt-in
 Debian candidate under a separate path. CI checks the extracted package and
 builds a local candidate container.
 
+### Qualify real native adapters in disposable state
+
 The existing Chromium management suite also runs against the native service.
 To check the optional adapters on a trusted Hermes checkout, run
 `python3 rust/tests/qualify_hermes.py --help`. It uses a disposable profile,
@@ -54,6 +73,8 @@ does not contact a model, and requires Hermes without Python Skillstore.
 Use `--include-automatic` with a Hermes release that supports plugin idle tasks.
 The check exercises real skill changes and supporting files, restart after an
 unacknowledged backup, destination recovery, and discovery from a staged restore.
+
+### Exercise private archive backup and recovery
 
 For automatic private archives, configure the Hermes `skillstore-backup`
 plugin with `auto_backup: true`, the native executable, and an owner-private
@@ -82,6 +103,8 @@ temporary expansion, the command saves the newly staged archive. This can add
 a second encoding of an older snapshot. Exact compressed matches still verify
 without scanning the history.
 
+### Exercise private sync and review receipts
+
 The `skillstore-sync` adapters can save explicitly allowed skill directories to
 an agent's private tracked registry. An explicitly configured review version
 submits its exact saved revision as a pending review. Configure the adapter's
@@ -102,6 +125,8 @@ To enroll newly authored skills, opt in to a selected directory under
 See the [automatic skill sync guide](../docs/automatic-skill-sync.md) for
 directory preparation, review policy, and journal compatibility.
 
+### Check both reconciler implementations
+
 Run `python3 -B rust/tests/qualify_auto_sync.py --skillstore /absolute/path/to/soulsteads-skillstore`
 to verify both reconcilers against a fresh native registry. The check covers
 Hermes profile and OpenClaw profile/workspace scope, readback of supporting
@@ -109,8 +134,11 @@ files, delayed delivery between helper versions, and authored discovery with
 per-revision review receipts.
 
 Package validation preserves the legacy YAML `!!binary` decoding rules on
-both implementations, even on Python versions with a different base64
-decoder. Use normally padded base64 for portable `!!binary` fields.
+both implementations, even across Python base64 decoder versions. The
+compatibility decoder ignores non-alphabet ASCII, stops at the first complete
+padded group, and rejects non-ASCII or incomplete groups. Use normally padded
+base64 for portable `!!binary` fields rather than depending on legacy edge
+cases.
 
 ## Intentional differences in the candidate
 
@@ -122,8 +150,8 @@ decoder. Use normally padded base64 for portable `!!binary` fields.
   set `SSL_CERT_FILE` to the absolute path of its PEM trust bundle. With this
   setting, the client trusts the selected bundle and still verifies the server
   name. The native client does not load an OpenSSL `SSL_CERT_DIR` store.
-- Registry paths are validated before opening entries, and entry symlinks are not
-  followed. Reads do not replay pending journals. An authenticated HTTP
+- Registry paths are validated before opening entries, and entry symlinks are
+  not followed. Reads do not replay pending journals. An authenticated HTTP
   submission can finish a known interrupted submit before publishing its own
   release; unknown journals remain untouched.
 - MCP Skills projection has a known integer compatibility limit. It emits
@@ -144,10 +172,7 @@ decoder. Use normally padded base64 for portable `!!binary` fields.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 
-This is a side-by-side candidate. The cutover rehearsal checks the registry,
-private read token, managed install history, and offline rollback on disposable
-data. It does not replace the Python package, switch an installed service, or
-certify every existing deployment for migration.
+This remains a side-by-side source candidate.
 
 ### Installing the GitHub preview
 

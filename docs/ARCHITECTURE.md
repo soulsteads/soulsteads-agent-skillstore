@@ -42,6 +42,8 @@ flowchart TD
   Tracking[Private tracking snapshots] --> Recovery[Fresh recovery directory]
 ```
 
+### Registry: authoritative release history
+
 The durable registry format is a browsable directory. `store.json` records the
 store identity and review policy; each skill version has a `release.json` and a
 plain package tree; proposals stay separate from releases; `audit.jsonl` is a
@@ -51,6 +53,8 @@ operation. A submitted version is *pending*, not authoritative. Only a
 separately authorized reviewer can make it *reviewed*; rejected and withdrawn
 records remain inspectable. Package validation and the recorded tree digest are
 checked again when a reviewer approves content and when it is fetched.
+
+### Target: local ownership and recovery
 
 An installation target is deliberately separate from the registry. The active
 skill is copied to the selected skills root. Its private lifecycle state lives
@@ -64,6 +68,8 @@ registration. Updates, uninstalls, and rollbacks use staged trees and retained
 snapshots so an interrupted operation can be recovered instead of silently
 overwritten. `status` reports provenance and local cleanliness; it may complete
 a pending target transaction after checking the target state.
+
+### Resolve native target directories
 
 `targets.py` maps an explicit harness, scope, and existing root to a known
 skills directory for Codex, Claude Code, Hermes, OpenClaw, OpenCode, Pi, and

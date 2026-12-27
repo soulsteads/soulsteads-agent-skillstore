@@ -9,11 +9,15 @@ No registry account or host language toolchain is required; the build pulls
 public base images. Use `engine=podman` in place of `engine=docker` for all
 commands below.
 
+## Before building
+
 For the loopback-only port mapping in this guide, use Docker Engine 28.0.0 or
 newer, or Podman. With Docker, check the server version using `docker version`.
 Do not use older Docker Engine versions for this recipe: a port published to
 `127.0.0.1` is not guaranteed to stay on the host. See Docker’s
 [port-publishing guidance](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+
+## Build the image and prepare storage
 
 ```sh
 engine=docker                   # or: engine=podman
@@ -44,6 +48,8 @@ reviewer; choose your actual registry reviewer before sharing it.
   "$image" serve --host 0.0.0.0 --port 8765 --private-read
 "$engine" logs soulsteads-agent-skillstore
 ```
+
+### Verify the private listener
 
 The listener above is the **registry RPC** (`POST /v1/rpc`). The wildcard bind
 is inside the container; the host port is loopback-only. Keep the container on

@@ -1,5 +1,7 @@
 # Skillstore GitHub release channels
 
+## Choose a channel
+
 Stable Skillstore is Python and ships as `v0.3.0`. Keep it marked as the latest
 stable GitHub release. Its wheel and source distribution continue to support
 Python 3.11 and later. The target-specific archive bundles wheels for
@@ -23,6 +25,8 @@ with [explicit Linux service setup](quickstart.md#start-your-own-registry).
 Use the channel installer if you prefer a separate prefix. Neither default
 install starts a service.
 
+## Install with existing Homebrew dependencies
+
 In Bash on Intel macOS with existing Python.org 3.12 or older OpenSSL command
 links, install the Brew dependencies without linking them globally before
 installing the stable formula. This preserves existing command links.
@@ -40,6 +44,8 @@ brew install --skip-link python@3.12
 The stable formula selects Brew’s `python@3.12` through its private opt
 path and installs PyYAML from the verified archive wheelhouse.
 
+## Understand the published assets
+
 Each GitHub release distributes one `SHA256SUMS`, four platform archives,
 and its own formula. Stable also distributes its Python wheel, source
 distribution and architecture-independent Debian package. The preview
@@ -48,6 +54,8 @@ dot before the beta suffix, for example
 `soulsteads-agent-skillstore-rust_0.2.0.beta.1_amd64.deb`.
 Debian still reports version `0.2.0~beta.1`, which sorts before `0.2.0`.
 Formula files can be placed under `Formula/` in a Homebrew tap.
+
+## Qualify and attach release assets
 
 For release operators, create the exact tag and dedicated GitHub draft
 with the prerelease flag appropriate to its channel. Dispatch **Skillstore

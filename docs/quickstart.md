@@ -2,6 +2,15 @@
 
 **[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
 
+Use this guide to submit, review and adopt a skill without installing a model or harness first.
+
+| Step | Outcome |
+| --- | --- |
+| [Install the CLI](#install-the-stable-release) | Private command installation, no service or token created. |
+| [Start a private registry](#start-your-own-registry) | An empty catalog and separate token files. |
+| [Try the review workflow](#quickstart) | A reviewed version you can inspect or download. |
+| [Connect a harness](#use-with-a-harness) | Adopt reviewed skills into a specific native target. |
+
 ## Install the stable release
 
 On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
@@ -15,6 +24,8 @@ directory and links both command names into `~/.soulsteads/bin`. If that directo
 isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
 packages, see the [release guide](release-channels.md).
+
+### Verify the installed CLI version
 
 For a newer Python build that includes this change, run
 `soulsteads-skillstore --version` (or `skillstore --version`) to check the
@@ -32,6 +43,8 @@ run from a login session with systemd user services:
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
 ```
 
+### Sign in to the new registry
+
 If the Bash installer already installed the stable CLI (under the new private directory), this reuses it without downloading packages or creating
 another environment. The installer prints the new registry's address
 (`http://127.0.0.1:8765/`) and separate
@@ -39,6 +52,8 @@ mode-0600 agent and reviewer token files. Open the URL on the same computer,
 enter the reviewer token, and choose **Connect**. Start adding your own
 skills; the registry is empty. Existing registries and services are never
 overwritten.
+
+### Prepare only, or run without systemd
 
 To prepare the registry and unit without starting systemd, run:
 
@@ -50,6 +65,8 @@ Use the printed command when ready. To run
 without a service manager, or on macOS, follow the
 [private registry guide](usage.md#shared-registries) and optional
 [macOS service steps](usage.md#macos-launchd).
+
+### Where your private data lives
 
 The new Bash installation keeps private registry configuration, token files and
 user state under `~/.soulsteads/skillstore/`. This is a new default; previous
@@ -126,17 +143,10 @@ filenames and `:` in package metadata.
 
 ## Quickstart
 
-Add an existing skill from your own files. In the browser, connect with the
-agent token from the private file and submit your skill's `.tar.gz` in
-**Global catalog**. Fill in a version and where that exact revision came
-from. This stages the skill for review; it does not install it anywhere.
-
-Disconnect, then connect with the reviewer token. In **Catalog release review**,
-open the pending release, read the instructions, and approve or reject
-it. After approval it appears in **Global catalog**, where you can inspect
-and download the reviewed version. Give collaborators their own tokens.
-Use the [CLI](usage.md) or a [connected harness](#use-with-a-harness) to
-preview and install an exact reviewed version in your chosen skill root.
+1. **Submit:** in the browser, connect with the agent token from the private file. Submit your own skill's `.tar.gz` in **Global catalog**. Fill in the version and where that exact revision came from. The release is pending review; no skill is installed.
+2. **Review:** disconnect, then connect with the separate reviewer token. In **Catalog release review**, open the pending release, read the instructions, and approve or reject it.
+3. **Verify:** after approval, find the version in **Global catalog**, where you can inspect or download it. Give collaborators their own tokens.
+4. **Adopt:** use the [CLI](usage.md) or a [connected harness](#use-with-a-harness) to preview and install that exact reviewed version into the chosen skill root.
 
 ## Use with a harness
 

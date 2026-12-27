@@ -5,16 +5,13 @@
 A disposable Linux fixture passed native discovery at `.opencode/skills` on
 OpenCode 2.3.2. A fresh OpenCode process was started for each observation.
 
-- Before install: the native catalog contained the visible control skill, but
-  not the Skillstore fixture.
-- Install v1 → upgrade to v2 → roll back to v1: at each step the catalog
-  returned exactly one Skillstore fixture, at the active `SKILL.md` path, with
-  the expected version-specific description. The Skillstore receipt and a
-  nested supporting file independently matched the expected version.
-- A distinct control skill under `.skillstore` was absent after upgrade and
-  rollback. Moving that same directory into the visible skill root made it
-  appear. This checks for metadata leakage even when the native catalog would
-  deduplicate two copies of the same skill ID.
+## Observed lifecycle evidence
+
+| Phase | Actual native discovery result |
+| --- | --- |
+| Before install | The visible control skill appeared; the Skillstore fixture did not. |
+| Install v1, upgrade to v2, rollback to v1 | At each step exactly one Skillstore fixture appeared at the active `SKILL.md` path, with the expected version-specific description. Its receipt and a nested supporting file independently matched the version. |
+| Hidden control after upgrade and rollback | A distinct control skill under `.skillstore` was absent. Moving it into the visible skill root made it appear, checking metadata leakage even if the catalog deduplicates two copies of an ID. |
 
 ## Reproducing the observation
 
@@ -49,6 +46,8 @@ one-shot `api --standalone skill.list` or a successful empty response does not
 establish that a skill is missing. Compare the fixture's ID, name, description,
 and path only after the positive control appears. Close stdin and reap the
 server before changing the fixture for the next phase.
+
+## Qualification limits
 
 This was a cold-start catalog check, not a test of hot reload, model-facing
 skill selection, or profile-scope discovery. The named project target now uses

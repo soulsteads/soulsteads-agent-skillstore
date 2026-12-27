@@ -7,6 +7,8 @@ and native Skillstore clients use the same versioned command. The registry
 uses its existing authenticated private library. The command requires the
 installed client to support this operation.
 
+## Before you begin
+
 Set up an existing private registry with its own-store identity. Use its
 exact `store_id` from the owner-verified registry information. Give each
 profile a dedicated Skillstore agent bearer for its owner. Mint it only
@@ -42,6 +44,8 @@ Prepare an owner-only JSON request outside the profile with these fields.
 }
 ```
 
+### Inspect the selected profile
+
 Pass the request on stdin. The command takes no additional flags or
 arguments.
 
@@ -64,6 +68,8 @@ active bearer. Ordinary validation also checks for some credential
 patterns. Review the selected files for any other private material
 before backing them up.
 
+### Confirm selected packages
+
 To confirm, change the request's operation to `confirm` and add the
 preview's `scope_revision`. Add a nonempty `selection` containing only
 the exact preview `candidate_id`, `name`, and `digest` for each chosen
@@ -71,13 +77,16 @@ skill. Select up to 32 skills in each confirmation. A bounded preview may
 list up to 128 findings. Use fresh preview results for each selection.
 A larger scan that exceeds its limits stops before any writes.
 
-A `saved` result means the client independently verified the new private
-revision and its archive. `already_backed_up` means revision 1 matches,
-even when later revisions exist. An existing different revision 1 is a
-`conflict`; a matching later revision does not resolve it. A
-`source_changed` package needs a new preview. Failures and conflicts
-can appear alongside successful siblings. The workflow adds no pending
-review and publishes no release.
+### Read the result for each package
+
+| Status | Meaning and next step |
+| --- | --- |
+| `saved` | The client independently verified the new private revision and its archive. |
+| `already_backed_up` | Revision 1 matches, even when later revisions exist. |
+| `conflict` | A different revision 1 already exists; a matching later revision does not resolve this. |
+| `source_changed` | Request a new preview. |
+
+Failures and conflicts can appear alongside successful siblings. The workflow adds no pending review and publishes no release.
 
 ## Read back an uncertain result
 
