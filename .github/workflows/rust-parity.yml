@@ -44,6 +44,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: false
+      - name: Verify pinned Platform source checkout
+        shell: bash
+        run: bash scripts/verify-platform-checkout.sh
       - name: Verify candidate checkout
         run: test "$(git rev-parse HEAD)" = "$SKILLSTORE_CI_REVISION"
       - name: Check Python and Rust web assets match

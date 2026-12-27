@@ -30,7 +30,7 @@ packages = ["src/skillstore"]
 "integrations/openclaw" = "skillstore/openclaw_plugins"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github", "/rust"]
+exclude = ["/.github", "/rust", "/platform", "/.gitmodules"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
