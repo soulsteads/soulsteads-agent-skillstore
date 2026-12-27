@@ -19,6 +19,7 @@ import secrets
 from sys import platform
 
 from .errors import UsageError
+from ._platform.platform_json_pairs import unique_object_pairs
 
 
 UNIT_NAME = "soulsteads-agent-skillstore.service"
@@ -51,12 +52,7 @@ _MAX_MANIFEST_BYTES = 4096
 
 def _manifest_registry(data: bytes) -> str:
     def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate key")
-            result[key] = value
-        return result
+        return unique_object_pairs(items, duplicate_error=lambda _key: ValueError("duplicate key"))
 
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=pairs)

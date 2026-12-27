@@ -24,6 +24,7 @@ from .agent_library import actor_id
 from .backup import _open_absolute_directory, _same_object
 from .errors import SkillstoreError, ValidationFailed
 from .remote import registry_tls_context
+from ._platform.platform_json_pairs import unique_object_pairs
 
 
 MAX_WIRE = 64 * 1024
@@ -112,12 +113,7 @@ def registry_base(value):
 
 
 def strict_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON field")
-        result[key] = value
-    return result
+    return unique_object_pairs(pairs, duplicate_error=lambda _key: ValueError("duplicate JSON field"))
 
 
 def reject_constant(_value):

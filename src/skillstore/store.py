@@ -33,6 +33,7 @@ from pathlib import Path
 from . import __version__, package as pkg
 from ._submit import AtomicPublishUnavailable, rename_noreplace
 from .errors import Conflict, IntegrityError, NotFound, NotReviewed, PermissionDenied, UsageError, ValidationFailed
+from ._platform.platform_json_pairs import unique_object_pairs
 
 FORMAT = 1
 STATUSES = ("pending", "reviewed", "rejected", "withdrawn")
@@ -259,12 +260,7 @@ class LocalStore:
     @staticmethod
     def _strict_json(raw: bytes, what: str):
         def object_pairs(pairs):
-            out = {}
-            for key, value in pairs:
-                if key in out:
-                    raise ValueError(f"duplicate key {key!r}")
-                out[key] = value
-            return out
+            return unique_object_pairs(pairs, duplicate_error=lambda key: ValueError(f"duplicate key {key!r}"))
 
         try:
             return json.loads(raw.decode("utf-8"), object_pairs_hook=object_pairs)
