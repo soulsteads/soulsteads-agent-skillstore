@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consumer acceptance: verify the pinned two-file Platform bundle and package payloads.
+"""Consumer acceptance: verify pinned Platform Python and UI bundles and package payloads.
 
 The canonical Platform exporter verifies the complete reviewed source bundle.
 This product check is intentionally limited to the expected component names,
@@ -23,6 +23,7 @@ COMPONENTS = {
     "python-json-pairs": "platform_json_pairs.py",
     "python-debian-version": "platform_debian_version.py",
 }
+WEB_ASSETS = ("app.css", "app.js", "favicon.svg", "index.html")
 MAX_BYTES = 1024 * 1024
 
 
@@ -75,22 +76,56 @@ def verify_source(root=ROOT):
     return payloads, pin_bytes
 
 
-def verify_wheel(path, payloads):
+def verify_theme_source(pin_bytes, root=ROOT):
+    directory = root / SOURCE_PACKAGE / "web_assets"
+    bundle = directory / "platform-ui"
+    check(directory.is_dir() and not directory.is_symlink()
+          and {entry.name for entry in directory.iterdir()} == {*WEB_ASSETS, "platform-ui"}
+          and bundle.is_dir() and not bundle.is_symlink()
+          and {entry.name for entry in bundle.iterdir()} == {"components.json", "theme.css"})
+    names = ("platform-ui/components.json", "platform-ui/theme.css")
+    payloads = {name: source_bytes(directory / name) for name in names}
+    check(hashlib.sha256(payloads[names[0]]).hexdigest() ==
+          "437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f")
+    manifest = json.loads(payloads[names[0]])
+    pin = json.loads(pin_bytes)
+    theme = payloads[names[1]]
+    check(manifest == {
+        "schema_version": 1, "repository": pin["repository"],
+        "source_commit": pin["source_commit"],
+        "components": {"ui-theme": {"file": "theme.css", "source": "ui/theme.css",
+                                      "bytes": len(theme), "sha256": hashlib.sha256(theme).hexdigest()}},
+    })
+    return {**payloads, **{name: source_bytes(directory / name) for name in WEB_ASSETS}}
+
+
+def expected_package(prefix, payloads, theme):
+    return {**{f"{prefix}/_platform/{name}": data for name, data in payloads.items()},
+            **{f"{prefix}/web_assets/{name}": data for name, data in theme.items()}}
+
+
+def is_component_member(name, prefix):
+    return (name.startswith(f"{prefix}/_platform/")
+            or name.startswith(f"{prefix}/web_assets/"))
+
+
+def verify_wheel(path, payloads, theme):
     with zipfile.ZipFile(path) as archive:
         check(not any(PurePosixPath(info.filename).parts[:1] in {("platform",), (".gitmodules",), (".git",)}
                       for info in archive.infolist()))
-        prefix = f"{WHEEL_PACKAGE}/_platform/"
-        members = [info for info in archive.infolist() if info.filename.startswith(prefix) and not info.is_dir()]
-        check(len(members) == len(payloads) and {info.filename for info in members} == {prefix + name for name in payloads})
+        expected = expected_package(WHEEL_PACKAGE, payloads, theme)
+        members = [info for info in archive.infolist()
+                   if is_component_member(info.filename, WHEEL_PACKAGE) and not info.is_dir()]
+        check(len(members) == len(expected) and {info.filename for info in members} == set(expected))
         for info in members:
-            expected = payloads[info.filename[len(prefix):]]
-            check(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG) and info.file_size == len(expected))
-            check(archive.read(info) == expected)
+            data = expected[info.filename]
+            check(stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG) and info.file_size == len(data))
+            check(archive.read(info) == data)
 
 
-def verify_sdist(path, payloads, pin_bytes):
+def verify_sdist(path, payloads, pin_bytes, theme):
     with tarfile.open(path, "r:gz") as archive:
-        expected = {f"{SOURCE_PACKAGE}/_platform/{name}": data for name, data in payloads.items()}
+        expected = expected_package(SOURCE_PACKAGE, payloads, theme)
         expected["platform-components.pin.json"] = pin_bytes
         found = {}
         for info in archive:
@@ -98,7 +133,7 @@ def verify_sdist(path, payloads, pin_bytes):
             check(parts[1:2] not in {("platform",), (".gitmodules",), (".git",)})
             suffix = "/".join(parts[1:])
             if suffix not in expected:
-                check(not suffix.startswith(f"{SOURCE_PACKAGE}/_platform/"))
+                check(not is_component_member(suffix, SOURCE_PACKAGE))
                 continue
             check(parts and parts[0] not in ("", ".", "..", "/") and suffix not in found and info.isfile() and info.size == len(expected[suffix]))
             stream = archive.extractfile(info)
@@ -114,10 +149,11 @@ def main():
     args = parser.parse_args()
     try:
         payloads, pin = verify_source()
+        theme = verify_theme_source(pin)
         if args.wheel is not None:
-            verify_wheel(args.wheel, payloads)
+            verify_wheel(args.wheel, payloads, theme)
         if args.sdist is not None:
-            verify_sdist(args.sdist, payloads, pin)
+            verify_sdist(args.sdist, payloads, pin, theme)
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, tarfile.TarError):
         raise SystemExit("Platform component verification refused.") from None
     print("Verified pinned Platform component source and requested artifacts.")

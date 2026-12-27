@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import http.client
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from skillstore import server as registry
+from skillstore import web
 from skillstore.server import Handler
 from skillstore.store import LocalStore, make_actor
 
@@ -182,15 +184,23 @@ def test_browser_routes_and_authentication():
                 body = response.read()
                 assert body
                 if path == '/':
+                    assert b'class="ss-ui"' in body
                     assert b'data-section="tracked"' in body
                     assert b'data-section="tracked-review"' in body
                     assert b'rel="icon" type="image/svg+xml" href="/ui/favicon.svg"' in body
                     assert body.count(b'class="mark" src="/ui/favicon.svg" width="36" height="36" alt=""') == 2
                     assert "img-src 'self'" in response.getheader('Content-Security-Policy', '')
+                elif path == '/ui/app.css':
+                    assert body == web.asset_bytes('app.css')
+                    assert body.startswith((web.ROOT / 'platform-ui/theme.css').read_bytes() + b'\n')
+                    assert response.getheader('Content-Security-Policy') == web.CSP
                 elif path == '/ui/favicon.svg':
                     assert body.startswith(b'<svg ')
-            conn.request('GET', '/ui/unknown')
-            assert conn.getresponse().status == 404
+            for path in ('/ui/unknown', '/ui/platform-ui/theme.css'):
+                conn.request('GET', path)
+                missing = conn.getresponse()
+                assert missing.status == 404
+                missing.read()
             conn.close()
             conn.request('POST', '/v1/rpc', '{"method":"list_skills","params":{}}')
             response = conn.getresponse()
@@ -262,3 +272,24 @@ def test_browser_sessions_keep_bearer_rpc_separate_and_recheck_authority(tmp_pat
             conn.close()
             server.shutdown()
             worker.join()
+
+
+def test_shared_theme_assets_match_independent_public_pin():
+    from pathlib import Path
+
+    expected = {
+        'platform-ui/theme.css': 'af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08',
+        'platform-ui/components.json': '437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f',
+    }
+    native = Path(__file__).resolve().parents[1] / 'rust/web_assets'
+    if native.is_dir():
+        assert native.is_symlink() and native.readlink() == Path('../src/skillstore/web_assets')
+    for name, digest in expected.items():
+        data = (web.ROOT / name).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == digest
+        if native.is_dir():
+            assert (native / name).read_bytes() == data
+    pin = json.loads((web.ROOT / 'platform-ui/components.json').read_bytes())
+    assert pin['source_commit'] == 'ea2e08ec4a86508fa34d7a32b639c0ee8504b59a'
+    assert pin['components']['ui-theme']['bytes'] == 2187
+    assert pin['components']['ui-theme']['file'] == 'theme.css'

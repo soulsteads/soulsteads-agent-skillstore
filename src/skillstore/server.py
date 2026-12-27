@@ -274,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if asset := web.ASSETS.get(self.path):
             filename, content_type = asset
-            body = (web.ROOT / filename).read_bytes()
+            body = web.asset_bytes(filename)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

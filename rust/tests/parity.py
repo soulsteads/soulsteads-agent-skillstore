@@ -161,7 +161,8 @@ def native_transports_parity(driver: Path) -> None:
                                     ("/ui/app.js", "app.js"), ("/ui/favicon.svg", "favicon.svg")):
                     with urllib.request.urlopen(url + route, timeout=5) as response:
                         assert response.headers["X-Content-Type-Options"] == "nosniff"
-                        assert response.read() == (ROOT / "src/skillstore/web_assets" / name).read_bytes(), name
+                        from skillstore.web import asset_bytes
+                        assert response.read() == asset_bytes(name), name
 
                 def denied(op):
                     try:

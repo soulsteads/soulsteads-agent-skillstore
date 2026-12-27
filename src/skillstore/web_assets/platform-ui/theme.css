@@ -1,0 +1,75 @@
+/* Soulsteads Platform UI v0.1 — opt-in Workboard-derived theme tokens. */
+.ss-ui {
+  color-scheme: light;
+  --ss-canvas: #f3f5f7;
+  --ss-surface: #ffffff;
+  --ss-inset: #f7f9fb;
+  --ss-ink: #152333;
+  --ss-muted: #526274;
+  --ss-border: #d8e0e8;
+  --ss-border-strong: #637986;
+  --ss-primary: #146254;
+  --ss-primary-hover: #0d5146;
+  --ss-on-primary: #ffffff;
+  --ss-selected: #e8f3ef;
+  --ss-focus: #1261c1;
+  --ss-rail: #132131;
+  --ss-rail-text: #c3cece;
+  --ss-rail-muted: #94a9a9;
+  --ss-rail-border: #3a4d50;
+  --ss-rail-accent: #a6f0d7;
+  --ss-rail-hover: #23383e;
+  --ss-rail-selected: #244740;
+  --ss-rail-current: #ffffff;
+  --ss-success: #146254;
+  --ss-success-bg: #e8f3ef;
+  --ss-warning: #825000;
+  --ss-warning-bg: #fff4d9;
+  --ss-danger: #a52639;
+  --ss-danger-bg: #fbeef0;
+  --ss-shadow: 0 4px 14px rgb(20 33 58 / 5%);
+  --ss-overlay: rgb(19 33 49 / 35%);
+  --ss-dialog-shadow: 0 24px 80px rgb(20 33 58 / 22%);
+  --ss-radius: .75rem;
+  --ss-control-radius: .5rem;
+  --ss-touch-target: 2.75rem;
+  --ss-gap: .75rem;
+  --ss-font: system-ui, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: .9375rem/1.55 var(--ss-font);
+  background: var(--ss-canvas);
+  color: var(--ss-ink);
+}
+
+/* Theme is explicit, not a hidden global preference or script dependency. */
+.ss-ui[data-theme="dark"] {
+  color-scheme: dark;
+  --ss-canvas: #111b27;
+  --ss-surface: #172533;
+  --ss-inset: #1e3040;
+  --ss-ink: #f1f5f8;
+  --ss-muted: #bdcbd9;
+  --ss-border: #3a4d5e;
+  --ss-border-strong: #8ea6ba;
+  --ss-primary: #8de1c5;
+  --ss-primary-hover: #acecd7;
+  --ss-on-primary: #132131;
+  --ss-selected: #25493f;
+  --ss-focus: #86c6ff;
+  --ss-success: #a6f0d7;
+  --ss-success-bg: #25493f;
+  --ss-warning: #ffd47a;
+  --ss-warning-bg: #4b361b;
+  --ss-danger: #ffc2cb;
+  --ss-danger-bg: #512e37;
+  --ss-shadow: 0 1px 2px rgb(0 0 0 / 22%);
+  --ss-overlay: rgb(0 0 0 / 55%);
+  --ss-dialog-shadow: 0 24px 80px rgb(0 0 0 / 35%);
+}
+
+/* Forge can adopt components without a simultaneous product rebrand. */
+.ss-ui[data-palette="forge"]:not([data-theme="dark"]) {
+  --ss-primary: #4338ca;
+  --ss-primary-hover: #3730a3;
+  --ss-selected: #eeedff;
+  --ss-focus: #4338ca;
+}

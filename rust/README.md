@@ -39,6 +39,16 @@ fresh native registry. Python is a separate test oracle; the native executable
 does not invoke it. Qualification depends on the results of each specific
 platform job, not merely its inclusion in the CI matrix.
 
+### Refresh the shared dashboard palette
+
+Both backends use the single canonical browser asset directory
+`src/skillstore/web_assets/`, including the verified local Platform theme.
+The fixed `rust/web_assets` link is flattened by Cargo when packaging;
+package-level LICENSE and NOTICE are likewise included. No Git or Platform
+installation is needed at runtime. See the
+[component guide](../docs/platform-components.md) for the source and package
+verification commands. Run native/Python browser parity after changes.
+
 ### Rehearse a bounded registry cutover
 
 CI also runs a disposable Python → Rust → Python rehearsal using the

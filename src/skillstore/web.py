@@ -11,3 +11,10 @@ CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
     "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 )
+
+def asset_bytes(filename):
+    """Read a preselected fixed asset; the existing CSS route combines local files."""
+    body = (ROOT / filename).read_bytes()
+    if filename == 'app.css':
+        return (ROOT / 'platform-ui/theme.css').read_bytes() + b'\n' + body
+    return body

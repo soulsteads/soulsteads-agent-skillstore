@@ -28,4 +28,15 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --component python-debian-version \
   --component python-json-pairs \
   --manifest-sha256 02a2237176be3ff448779361d3e0e8d496f8dcd2c9f51531f675c4e702c05c04
+python3 -B platform/tooling/component_bundle.py verify-consumer \
+  --consumer . \
+  --bundle src/skillstore/web_assets/platform-ui --commit "$PLATFORM_COMMIT" \
+  --component ui-theme \
+  --manifest-sha256 437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f
+# Only these exact repository-relative links; Cargo flattens them into regular
+# package files. The stable package contains the canonical assets directly.
+for entry in 'web_assets ../src/skillstore/web_assets' 'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do
+  read -r name target <<< "$entry"
+  [[ -L "rust/$name" && "$(readlink "rust/$name")" == "$target" ]]
+done
 python3 -I -B scripts/verify-platform-components.py

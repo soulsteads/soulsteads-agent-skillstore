@@ -1,0 +1,13 @@
+{
+  "components": {
+    "ui-theme": {
+      "bytes": 2187,
+      "file": "theme.css",
+      "sha256": "af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08",
+      "source": "ui/theme.css"
+    }
+  },
+  "repository": "https://github.com/soulsteads/soulsteads-platform",
+  "schema_version": 1,
+  "source_commit": "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a"
+}

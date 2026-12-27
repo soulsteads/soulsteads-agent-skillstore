@@ -168,7 +168,12 @@ fn asset(path: &str) -> Option<StaticAsset> {
             "text/javascript; charset=utf-8",
         ),
         "/ui/app.css" => (
-            include_bytes!("../web_assets/app.css"),
+            concat!(
+                include_str!("../web_assets/platform-ui/theme.css"),
+                "\n",
+                include_str!("../web_assets/app.css"),
+            )
+            .as_bytes(),
             "text/css; charset=utf-8",
         ),
         "/ui/favicon.svg" => (
@@ -301,6 +306,41 @@ mod tests {
     use super::*;
     use crate::http_transport::{BrowserSession, RpcRequest};
     use serde_json::Map;
+
+    #[test]
+    fn shared_theme_matches_reviewed_bundle_and_existing_asset_route() {
+        let theme = include_bytes!("../web_assets/platform-ui/theme.css");
+        let manifest = include_bytes!("../web_assets/platform-ui/components.json");
+        assert_eq!(theme.len(), 2187);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(theme)),
+            "af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08"
+        );
+        assert_eq!(
+            format!("{:x}", Sha256::digest(manifest)),
+            "437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f"
+        );
+        let pin: serde_json::Value = serde_json::from_slice(manifest).unwrap();
+        assert_eq!(
+            pin["source_commit"],
+            "ea2e08ec4a86508fa34d7a32b639c0ee8504b59a"
+        );
+        assert_eq!(pin["components"]["ui-theme"]["file"], "theme.css");
+        assert_eq!(pin["components"]["ui-theme"]["bytes"], theme.len());
+        let css = asset("/ui/app.css").expect("existing stylesheet route");
+        assert_eq!(css.content_type, "text/css; charset=utf-8");
+        assert_eq!(css.csp, asset("/").unwrap().csp);
+        assert_eq!(
+            css.bytes,
+            [
+                theme.as_slice(),
+                b"\n",
+                include_bytes!("../web_assets/app.css").as_slice()
+            ]
+            .concat()
+        );
+        assert!(asset("/ui/platform-ui/theme.css").is_none());
+    }
 
     #[test]
     fn expired_browser_session_cannot_dispatch_with_a_live_bearer() {
