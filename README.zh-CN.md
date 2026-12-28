@@ -48,7 +48,7 @@
 **Linux：** 要安装 Skillstore 并启动其私有用户服务，请在 systemd 登录会话中运行以下命令。需要 Python 3.11+、`curl` 和 `uv`。
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
 ```
 
 打开命令打印出的 URL，使用私有文件中的审核者令牌登录。注册库初始为空，可以添加你的技能。已通过 Homebrew 安装？[复用该 CLI 来运行服务](docs/quickstart.md#use-a-homebrew-installed-cli)。
@@ -56,7 +56,7 @@
 **仅安装 CLI（Linux 或 macOS）：**
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 这会安装 CLI 而不启动服务，与 [Homebrew](docs/release-channels.md) 的安装方式相同。在 macOS 上，请先初始化注册库，再按照 [LaunchAgent 设置步骤](docs/usage.md#macos-launchd)操作。

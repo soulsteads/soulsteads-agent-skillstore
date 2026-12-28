@@ -48,7 +48,7 @@ Der [Browser-Katalog](docs/usage.md#browse-the-registry-in-a-browser) dient zum 
 **Linux:** Führe den folgenden Befehl in einer systemd-Anmeldesitzung aus, um Skillstore zu installieren und seinen privaten Benutzerdienst zu starten. Du benötigst Python 3.11+, `curl` und `uv`.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
 ```
 
 Öffne die ausgegebene URL und melde dich mit dem Reviewer-Token aus der privaten Datei an. Deine Registry ist anfangs leer und bereit für deine Skills. Bereits über Homebrew installiert? [Verwende diese CLI für den Dienst weiter](docs/quickstart.md#use-a-homebrew-installed-cli).
@@ -56,7 +56,7 @@ Der [Browser-Katalog](docs/usage.md#browse-the-registry-in-a-browser) dient zum 
 **Nur CLI (Linux oder macOS):**
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 Damit installierst du die CLI ohne Dienst, genau wie mit [Homebrew](docs/release-channels.md). Initialisiere unter macOS zuerst deine Registry und folge dann der [LaunchAgent-Einrichtung](docs/usage.md#macos-launchd).

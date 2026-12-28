@@ -48,7 +48,7 @@ O [catálogo no navegador](docs/usage.md#browse-the-registry-in-a-browser) serve
 **Linux:** para instalar o Skillstore e iniciar seu serviço privado de usuário, execute o comando abaixo em uma sessão de login com systemd. Você precisará de Python 3.11+, `curl` e `uv`.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
 ```
 
 Abra a URL exibida e entre com o token de revisor que está no arquivo privado. Seu registro começa vazio, pronto para receber suas habilidades. Já instalou pelo Homebrew? [Reutilize essa CLI para o serviço](docs/quickstart.md#use-a-homebrew-installed-cli).
@@ -56,7 +56,7 @@ Abra a URL exibida e entre com o token de revisor que está no arquivo privado. 
 **Somente CLI (Linux ou macOS):**
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 Isso instala a CLI sem serviço, assim como o [Homebrew](docs/release-channels.md). No macOS, inicialize seu registro antes de seguir a [configuração do LaunchAgent](docs/usage.md#macos-launchd).

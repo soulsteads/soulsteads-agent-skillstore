@@ -41,7 +41,7 @@ To return to the earlier version, stop the native listener, preserve newer state
 On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
 This installs the checksum-pinned stable v0.3.0 CLI in your private data
@@ -65,7 +65,7 @@ To set up the actual private browser catalog and API as a Linux user service,
 run from a login session with systemd user services:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/scripts/install-service.sh | bash)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
 ```
 
 ### Sign in to the new registry
@@ -87,7 +87,7 @@ window. The agent token is for submitting and installing skills.
 To prepare the registry and unit without starting systemd, run:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service
 ```
 
 Use the printed command when ready. To run
@@ -111,7 +111,7 @@ another copy of Skillstore:
 
 ```bash
 launcher="$(brew --prefix soulsteads-agent-skillstore)/bin/soulsteads-skillstore"
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service --installed-cli "$launcher")
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service --installed-cli "$launcher"
 ```
 
 Only the setup script is fetched. It checks the selected stable installation,
