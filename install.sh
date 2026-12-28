@@ -6,12 +6,13 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 require() { need "$1"; }
 
-# BEGIN Platform release-resolver.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# BEGIN Platform release-resolver.sh (147755eab640fb8271acab05cb8f6dd97f81062c)
 # SPDX-License-Identifier: Apache-2.0
 # The published release is the authority for dynamic installs. No user-supplied
 # host, metadata endpoint, shell interpolation, arbitrary asset, or fallback.
 resolve_tag() {
   local endpoint response effective code
+  explicit_release_tag=${version:-}
   if [[ -n $version ]]; then
     endpoint="$base/releases/tag/$version"
   else
@@ -46,13 +47,40 @@ fetch() {
   [[ $(wc -c < "$output" | tr -d ' ') -le $limit ]] || die 'Release download exceeds the approved size.'
 }
 
+# Only an explicitly selected, officially published prerelease can have an
+# incomplete matrix. The public API is authoritative for channel and the
+# selected asset's uploaded digest; an older stable tag is not a prerelease.
+verify_partial_prerelease() {
+  local metadata="$1.release.json" endpoint response
+  [[ -n ${explicit_release_tag:-} && $explicit_release_tag == "$tag" ]] || die 'SHA256SUMS is missing the required release payloads.'
+  command -v jq >/dev/null || die 'An incomplete prerelease requires jq to verify official GitHub metadata. Install jq or wait for the complete release.'
+  [[ $base =~ ^https://github\.com/soulsteads/[a-z0-9-]+$ ]] || die 'Unexpected official release repository.'
+  endpoint="https://api.github.com/repos/${base#https://github.com/}/releases/tags/$tag"
+  # Do not redirect, authenticate, or parse metadata using text patterns.
+  response=$(curl -q --fail --silent --show-error --proto '=https' \
+    --connect-timeout 15 --max-time 30 --max-filesize 1048576 \
+    --header 'Accept: application/vnd.github+json' --output "$metadata" \
+    --write-out '%{http_code}\t%{url_effective}' "$endpoint") \
+    || die 'Could not verify official prerelease metadata.'
+  [[ $response == 200$'\t'"$endpoint" && $(wc -c < "$metadata" | tr -d ' ') -le 1048576 ]] \
+    || die 'Unexpected official prerelease metadata response.'
+  jq -e -s --arg tag "$tag" --arg asset "$asset" --arg digest "sha256:$digest" '
+    length == 1 and (.[0] |
+      type == "object" and .tag_name == $tag and .draft == false and .prerelease == true
+      and (.assets | type == "array" and
+        ([.[] | select(.name == $asset)] | length == 1 and
+          .[0].state == "uploaded" and .[0].digest == $digest)))
+  ' "$metadata" >/dev/null 2>&1 || die 'Incomplete release is not a verified published prerelease with the selected asset.'
+}
+
 verify_checksum_manifest() {
   local manifest=$1 row name sum count=0 seen=$'\n'
   local pattern='^([a-f0-9]{64})  ([A-Za-z0-9_+.-]+)$'
   digest=
   # Product adapter supplies exact full payload names (never globs or guesses).
-  # Reject malformed lines, duplicates, unknown names, omitted payloads,
-  # incomplete final lines and a missing selected digest.
+  # Reject malformed lines, duplicates, unknown names, incomplete final
+  # lines and a missing selected digest. Only verified explicit prereleases
+  # may omit other payloads.
   while true; do
     row=
     if ! IFS= read -r row; then
@@ -67,11 +95,17 @@ verify_checksum_manifest() {
     count=$((count+1))
     if [[ $name == "$asset" ]]; then digest=$sum; fi
   done < "$manifest"
-  [[ $count == "$expected_count" && -n $digest ]] || die 'SHA256SUMS is missing the required release payloads.'
+  [[ -n $digest && $count -le $expected_count ]] || die 'SHA256SUMS is missing the required release payloads.'
+  if [[ -n ${required_manifest_name:-} ]]; then
+    [[ $seen == *$'\n'"$required_manifest_name"$'\n'* ]] || die 'SHA256SUMS is missing a required product metadata payload.'
+  fi
+  if [[ $count != "$expected_count" ]]; then
+    verify_partial_prerelease "$manifest"
+  fi
 }
 # END Platform release-resolver.sh
 
-# BEGIN Platform source-checkout.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# BEGIN Platform source-checkout.sh (147755eab640fb8271acab05cb8f6dd97f81062c)
 # SPDX-License-Identifier: Apache-2.0
 # Source acquisition only. A generated product installer supplies fixed base,
 # source_verify, private work, die and require. The caller owns its lock,
@@ -129,7 +163,7 @@ verify_source_checkout() (
 )
 # END Platform source-checkout.sh
 
-# BEGIN Platform version-probe.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# BEGIN Platform version-probe.sh (147755eab640fb8271acab05cb8f6dd97f81062c)
 # SPDX-License-Identifier: Apache-2.0
 # Private staged executable probe. identity is a fixed reviewed adapter
 # literal. No publication or product initialization; caller owns diagnostics.
@@ -333,7 +367,8 @@ without cloning or building. No registry is created and no service is started by
 Requires curl and network access. The legacy Python release also requires
 Python 3.11+ and uv. Native archives require tar and shasum.
 
-  --version vX.Y.Z   Select an exact supported stable release (CLI only).
+  --version vX.Y.Z   Select an exact supported release (CLI only).
+                     An incomplete published native prerelease requires jq.
   --source           Build official main with its native build.sh (CLI only).
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
@@ -598,9 +633,9 @@ else
       fi
       ;;
     *)
-      # Numeric stable releases after the historical wheel family must match
-      # the separately reviewed native release collector exactly. No preview
-      # tag or partial/wheel fallback is accepted.
+      # Numeric native releases after the historical wheel family must match
+      # the native collector names. Only an explicitly requested official
+      # prerelease can omit unrelated platform payloads; no wheel fallback.
       [[ $version =~ ^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})$ ]] || die 'Invalid native stable version.'
       (( 10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} > 3 ||
          (10#${BASH_REMATCH[2]} == 3 && 10#${BASH_REMATCH[3]} > 0) )) ||
@@ -622,6 +657,8 @@ else
   expected_count=${#names[@]}
   expected_names=$'\n'
   for name in "${names[@]}"; do expected_names+="$name"$'\n'; done
+  # The historical Python family always requires its complete manifest.
+  if [[ $dynamic_native != true ]]; then explicit_release_tag=''; fi
   verify_checksum_manifest "$stage/SHA256SUMS"
   expected=$digest
   if [[ -n $native_version ]]; then

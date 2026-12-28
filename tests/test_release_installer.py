@@ -1,6 +1,8 @@
 """Controlled platform and root installer boundary checks without release network access."""
 import hashlib
+import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tarfile
@@ -147,6 +149,10 @@ printf '%s\n' "$url" >> "$FIXTURE/downloads"
 if [[ $head == 1 ]]; then
   [[ $url == "$base/releases/latest" || $url == "$base/releases/tag/$FIXTURE_TAG" ]]
   printf '200\t%s/releases/tag/%s' "$base" "$FIXTURE_TAG"
+elif [[ $url == "https://api.github.com/repos/soulsteads/soulsteads-agent-skillstore/releases/tags/$FIXTURE_TAG" ]]; then
+  [[ -n $output ]]
+  cp "$FIXTURE/release.json" "$output"
+  printf '200\t%s' "$url"
 else
   [[ $url == "$base/releases/download/$FIXTURE_TAG/"* && -n $output ]]
   cp "$FIXTURE/${url##*/}" "$output"
@@ -207,6 +213,93 @@ fi
                 self.assertEqual(cli.readlink(), before)
                 self.assertIn(f"/releases/download/v0.4.0/soulsteads-agent-skillstore-0.4.0-{target}.tar.gz",
                               (self.root / "downloads").read_text())
+
+    def partial_release(self, target="linux-amd64"):
+        self.prepare(target)
+        asset = f"soulsteads-agent-skillstore-0.4.0-{target}.tar.gz"
+        manifest = self.root / "SHA256SUMS"
+        selected = next(row for row in manifest.read_text().splitlines() if row.endswith("  " + asset))
+        manifest.write_text(selected + "\n")
+        metadata = {
+            "tag_name": self.tag, "draft": False, "prerelease": True,
+            "assets": [
+                {"name": asset, "state": "uploaded", "digest": "sha256:" + selected.split()[0]},
+                {"name": "SHA256SUMS", "state": "uploaded",
+                 "digest": "sha256:" + hashlib.sha256(manifest.read_bytes()).hexdigest()},
+            ],
+        }
+        (self.root / "release.json").write_text(json.dumps(metadata))
+        jq = shutil.which("jq")
+        if not jq:
+            self.skipTest("explicit partial release verification requires jq")
+        link = self.shims / "jq"
+        if not link.exists():
+            link.symlink_to(jq)
+        return asset, selected, metadata
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_explicit_partial_native_prerelease_installs_selected_only(self):
+        asset, _, _ = self.partial_release()
+        result = self.run_install(args=("--version", self.tag))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        public_cli = self.home / ".soulsteads/bin/soulsteads-skillstore"
+        alias = self.home / ".soulsteads/bin/skillstore"
+        self.assertTrue(public_cli.is_symlink() and alias.is_symlink())
+        self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
+        self.assertFalse((self.root / "unexpected-python").exists())
+        requests = (self.root / "downloads").read_text().splitlines()
+        self.assertEqual(requests[-1], f"https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/{self.tag}/{asset}")
+        self.assertEqual(sum(url.endswith(".tar.gz") for url in requests), 1)
+        before = public_cli.readlink()
+        self.assertNotEqual(self.run_install(args=("--version", self.tag)).returncode, 0)
+        self.assertEqual(public_cli.readlink(), before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_partial_manifest_default_stable_or_invalid_evidence_refuses(self):
+        asset, selected, metadata = self.partial_release()
+        manifest = self.root / "SHA256SUMS"
+        metadata_path = self.root / "release.json"
+        self.assertNotEqual(self.run_install().returncode, 0)
+        self.assertFalse((self.home / ".soulsteads").exists())
+        self.assertFalse(any("api.github.com" in url for url in (self.root / "downloads").read_text().splitlines()))
+        original = manifest.read_text()
+        for value in ("", selected + "\n" + selected + "\n", selected.replace(asset, "unknown.tar.gz") + "\n",
+                      "0" * 64 + "  " + asset + "\n"):
+            with self.subTest(manifest=value[:80]):
+                manifest.write_text(value)
+                self.assertNotEqual(self.run_install(args=("--version", self.tag)).returncode, 0)
+                self.assertFalse((self.home / ".soulsteads").exists())
+        manifest.write_text(original)
+        for changed in ({**metadata, "prerelease": False}, {**metadata, "draft": True},
+                        {**metadata, "tag_name": "v0.4.1"}, {**metadata, "assets": []},
+                        {**metadata, "assets": metadata["assets"] + metadata["assets"][:1]},
+                        {**metadata, "assets": [{**metadata["assets"][0], "digest": "sha256:" + "0" * 64}, metadata["assets"][1]]}):
+            with self.subTest(metadata=changed):
+                metadata_path.write_text(json.dumps(changed))
+                self.assertNotEqual(self.run_install(args=("--version", self.tag)).returncode, 0)
+                self.assertFalse((self.home / ".soulsteads").exists())
+        metadata_path.write_text(json.dumps(metadata))
+        (self.root / asset).write_bytes(b"wrong downloaded archive")
+        result = self.run_install(args=("--version", self.tag))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Native archive checksum mismatch", result.stderr)
+        self.assertFalse((self.home / ".soulsteads").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_historical_python_explicit_version_still_requires_complete_manifest(self):
+        self.tag = "v0.3.0"
+        wheel = "soulsteads_agent_skillstore-0.3.0-py3-none-any.whl"
+        (self.root / "SHA256SUMS").write_text("0" * 64 + "  " + wheel + "\n")
+        (self.root / "release.json").write_text(json.dumps({
+            "tag_name": self.tag, "draft": False, "prerelease": True,
+            "assets": [{"name": wheel, "state": "uploaded", "digest": "sha256:" + "0" * 64}],
+        }))
+        result = self.run_install(args=("--version", self.tag))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"SHA256SUMS is missing the required release payloads", result.stderr)
+        self.assertFalse((self.home / ".soulsteads").exists())
+        self.assertFalse(any("api.github.com" in url for url in (self.root / "downloads").read_text().splitlines()))
+        self.assertFalse((self.root / "unexpected-python").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
     def test_wrong_manifest_and_version_refuse_without_state(self):

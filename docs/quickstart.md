@@ -61,6 +61,14 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 The first command explicitly selects the historical stable Python package. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling). Neither replaces an existing installation, starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
 
+To try the published native v0.4.0 Linux prerelease on a fresh installation, explicitly select it (requires `jq` while the release is incomplete):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.4.0
+```
+
+The installer verifies its exact published prerelease metadata and the selected platform archive against `SHA256SUMS` and GitHub's uploaded asset digest. Unavailable platforms and missing or mismatched checksums are refused. The default remains the latest stable Python release until a complete native stable release is published.
+
 ### Verify the installed CLI version
 
 For a newer Python build that includes this change, run

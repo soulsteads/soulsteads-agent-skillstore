@@ -51,6 +51,8 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).
 
+For the explicitly selected native Linux prerelease, see [select a version](docs/quickstart.md#select-a-version-or-build-from-source). An incomplete prerelease requires `jq` for verification; the default remains stable.
+
 [Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the published v0.3.0 release predates it.
 
 For the Linux desktop app and `service` lifecycle commands, [install Skillstore
