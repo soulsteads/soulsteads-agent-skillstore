@@ -110,6 +110,9 @@ jobs:
           ./build.sh --install-dir "$destination"
           cmp "$destination/soulsteads-skillstore" rust/target/release/skillstore-rust
           "$destination/soulsteads-skillstore" --version
+      - name: Prepare the user service with the installed native CLI
+        if: runner.os == 'Linux'
+        run: bash tests/native-source-service.sh "$RUNNER_TEMP/skillstore-dev-preview/soulsteads-skillstore"
       - name: Qualify administrator-owned listener manifest (dry-run only)
         run: bash rust/tests/qualify_system_manifest.sh "$PWD/rust/target/release/skillstore-rust"
       - name: Qualify both aliases from the local native archive

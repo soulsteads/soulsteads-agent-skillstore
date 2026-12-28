@@ -74,8 +74,8 @@ Python 3.11+ and uv. Native archives require tar and shasum.
 On Linux with systemd user services:
   --service          Set up a private registry under ~/.soulsteads/skillstore and start the catalog/API.
   --prepare-service  Set up the same registry and unit without starting it.
-  --installed-cli    Reuse the specified trusted stable launcher
-                     (for example from Homebrew) without installing packages.
+  --installed-cli    Reuse a trusted stable launcher (such as Homebrew) or
+                     an explicitly selected native source build on Linux.
 
 Neither mode replaces an existing registry, unit, or CLI installation.
 See https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md
@@ -177,10 +177,23 @@ if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
   # legacy wheel installs, its interpreter and package metadata.
   cli=$(readlink -f -- "$cli") ||
     die 'Could not resolve the installed Skillstore launcher.'
+  # An explicit Linux source build can prepare its own service before
+  # native release pins are published. Never infer this for an existing
+  # installation, a script, or an installer with a selected release.
+  native_launcher=false
   if [[ -n $native_version ]]; then
+    native_launcher=true
     [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli &&
        $("$cli" --version) == "skillstore-rust $version" ]] ||
       die 'Use the canonical soulsteads-skillstore launcher from the selected native release.'
+  elif [[ -n $installed_cli && ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli ]] &&
+       IFS= LC_ALL=C read -r -N 4 magic < "$cli" && [[ $magic == $'\x7fELF' ]]; then
+    native_pattern='^skillstore-rust [0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$'
+    if ! reported=$("$cli" --version) || [[ ! $reported =~ $native_pattern ]] ||
+       ! "$cli" service install --help >/dev/null; then
+      die 'Use a trusted native source build with user service support.'
+    fi
+    native_launcher=true
   else
     python="${cli%/*}/python"
     [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli && -x $python ]] ||
@@ -256,7 +269,7 @@ if [[ $service == true ]]; then
     if systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
       die 'A user unit is already loaded; refusing to make another.'
     fi
-    if [[ -n $native_version ]]; then
+    if [[ -n $native_version || ${native_launcher:-false} == true ]]; then
       # A failed bind check must not leave a new installation behind.
       need ss
       ports=$(ss -Hlt 'sport = :8765') || die 'Could not inspect the service port.'

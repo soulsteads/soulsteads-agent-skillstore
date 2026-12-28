@@ -17,10 +17,16 @@ On Linux or macOS, start in a trusted checkout with a Rust toolchain, a C compil
 
 ```bash
 (umask 077; ./build.sh --install-dir "$HOME/.soulsteads/bin")
+skillstore_cli="$HOME/.soulsteads/bin/soulsteads-skillstore"
 export PATH="$HOME/.soulsteads/bin:$PATH"
-soulsteads-skillstore --version
-soulsteads-skillstore init "$HOME/.soulsteads/skillstore/registry" --reviewer local-reviewer
+"$skillstore_cli" --version
 ```
+
+For a new Linux registry with a private service, continue to
+[service setup](#start-the-source-built-linux-user-service-and-desktop-app).
+For a standalone registry, run
+`"$skillstore_cli" init "$HOME/.soulsteads/skillstore/registry" --reviewer local-reviewer`.
+Choose one path because service setup initializes its own empty registry.
 
 The helper refuses to replace another executable. For a separate evaluation, choose a different bin directory and a new registry. Use `--channel stable` to rebuild the legacy Python package, or `--channel rust` for the parallel `soulsteads-skillstore-rust` command name.
 
@@ -123,33 +129,20 @@ instead to run the demo with `soulsteads-skillstore` already on `PATH`. Both
 leave the demo directory for inspection without starting a service or
 installing a skill into your active skill root.
 
-## Install from source
+## Run a source build
 
 Prefer Docker or Podman? See the [container deployment guide](containers.md).
-
-From a checkout of the revision you want to try, with Python 3.11 or later:
-
-```sh
-uv tool install .
-skillstore_cli="$(uv tool dir --bin)/soulsteads-skillstore"
-"$skillstore_cli" app --help
-```
-
-Alternatively, run `python3 -m pip install .` in an activated virtual environment
-and set `skillstore_cli` to that environment's `soulsteads-skillstore` executable.
-`app --help` verifies that you selected the source CLI. A registry can run with
-no model account or harness.
-
-The canonical command is `soulsteads-skillstore`. `skillstore` remains an
-explicit compatibility alias for existing Hermes and MCP configurations; update
-new scripts and service units to the canonical name.
 
 ### Start the source-built Linux user service and desktop app
 
 From the Skillstore source checkout, run these commands in your systemd user
-session. Use the `skillstore_cli` path from the source installation.
+session. Select the native executable you built in
+[Install from source](#install-from-source). The explicit path must point
+to a trusted executable. The setup command uses it to create the registry,
+issue both tokens and install the service without downloading another CLI.
 
 ```sh
+skillstore_cli="$HOME/.soulsteads/bin/soulsteads-skillstore"
 bash install.sh --prepare-service --installed-cli "$skillstore_cli"
 "$skillstore_cli" service enable
 "$skillstore_cli" service start
@@ -172,14 +165,30 @@ shows a connection error, run `"$skillstore_cli" service status` and check the
 [service commands](usage.md#control-the-user-listener) cover stopping, restarting,
 and removing the unit while retaining registry data and credentials.
 
-To build the optional Rust candidate, see [Run the Linux user service and
-desktop app](../rust/README.md#run-the-linux-user-service-and-desktop-app).
-
 ### Debian package
 
-For Debian 13 or later, build a binary package from a clean checkout with
-`uv` and `dpkg-deb` available. This does not install the package or activate a
-service:
+On a supported Linux host with Rust, Python 3.12, binutils and `dpkg-deb`,
+build and smoke-test the native archive and Debian package from a trusted
+checkout. This creates local artifacts and leaves services inactive.
+
+```sh
+out=$(mktemp -d)
+scripts/package-release.sh native "$out"
+scripts/smoke-release.sh native "$out"
+```
+
+See [release channels](release-channels.md) for supported platforms,
+package names, aliases and publication requirements.
+
+### Legacy Python source and package
+
+To reproduce the Python implementation, run `uv tool install .` from a
+checkout with Python 3.11 or later, or run `python3 -m pip install .` in an
+activated virtual environment. With uv, use
+`"$(uv tool dir --bin)/soulsteads-skillstore" app --help` to check the
+installed entry point.
+
+For the Python Debian package on Debian 13 or later, use `uv` and `dpkg-deb`:
 
 ```sh
 scripts/build-deb.sh --out-dir ./dist/debian
