@@ -5,6 +5,15 @@ umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 require() { need "$1"; }
+select_release_hash() {
+  if command -v sha256sum >/dev/null; then
+    hash_command=(sha256sum)
+  elif command -v shasum >/dev/null; then
+    hash_command=(shasum -a 256)
+  else
+    die 'Install sha256sum or shasum first.'
+  fi
+}
 
 # BEGIN Platform release-resolver.sh (147755eab640fb8271acab05cb8f6dd97f81062c)
 # SPDX-License-Identifier: Apache-2.0
@@ -244,6 +253,7 @@ if [[ "$channel" != stable && "$platform" == linux-* ]]; then
         exit 2
     fi
 fi
+select_release_hash
 bundle="$name-$version-$platform"
 archive="$bundle.tar.gz"
 base="https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/$tag"
@@ -263,7 +273,7 @@ else
 fi
 get "$archive"
 [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
-actual=$(shasum -a 256 < "$work/$archive")
+actual=$("${hash_command[@]}" < "$work/$archive")
 [[ "${actual%% *}" == "$expected" ]]
 tar -xzf "$work/$archive" -C "$work"
 if [[ "$channel" == stable ]]; then
@@ -365,7 +375,9 @@ Usage: bash install.sh [--version vX.Y.Z | --source | --demo | --installed | {--
 Install the latest stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
 without cloning or building. No registry is created and no service is started by default.
 Requires curl and network access. The legacy Python release also requires
-Python 3.11+ and uv. Native archives require tar and shasum.
+Python 3.11+ and uv. Release downloads require sha256sum or shasum;
+native archives also require tar. Source builds still require shasum for the
+pinned build verifier.
 
   --version vX.Y.Z   Select an exact supported release (CLI only).
                      An incomplete published native prerelease requires jq.
@@ -605,10 +617,10 @@ elif [[ $mode == source ]]; then
 elif [[ -n $native_version ]]; then
   need curl
   need tar
-  need shasum
+  select_release_hash
 else
   need curl
-  need shasum
+  select_release_hash
   if [[ $mode != demo ]]; then
     for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
       [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
@@ -737,7 +749,7 @@ else
           --connect-timeout 15 --max-time 90 "$base/releases/download/v$version/$asset" \
           --output "$stage/$asset"
     fi
-    actual=$(shasum -a 256 < "$stage/$asset")
+    actual=$("${hash_command[@]}" < "$stage/$asset")
     [[ ${actual%% *} == "$expected" ]] || die 'Native archive checksum mismatch.'
     tar -xzf "$stage/$asset" -C "$stage"
     candidate="$stage/$bundle/bin/soulsteads-skillstore"
@@ -756,7 +768,7 @@ else
     "$candidate" --help >/dev/null
   else
     fetch "$stage/$asset" 268435456 90 "$base/releases/download/$tag/$asset"
-    actual=$(shasum -a 256 < "$stage/$asset")
+    actual=$("${hash_command[@]}" < "$stage/$asset")
     [[ ${actual%% *} == "$digest" ]] || die 'Release wheel checksum mismatch; refusing to install.'
     # Resolve and fetch before claiming the permanent path. Keep uv's cache
     # private to this invocation, even when persistent caching is disabled.

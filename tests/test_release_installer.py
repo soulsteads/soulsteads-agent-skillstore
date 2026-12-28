@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tarfile
@@ -300,6 +301,72 @@ fi
         self.assertFalse((self.home / ".soulsteads").exists())
         self.assertFalse(any("api.github.com" in url for url in (self.root / "downloads").read_text().splitlines()))
         self.assertFalse((self.root / "unexpected-python").exists())
+
+    def use_only_checksum_tool(self, utility):
+        if not shutil.which(utility):
+            self.skipTest(f"requires {utility}")
+        for cmd in ("wc", "tr", "cp", "mktemp", "rm", "mkdir", "chmod", "tar", "gzip",
+                    "mv", "ln", "stat", "env", utility):
+            path = self.shims / cmd
+            if not path.exists():
+                path.symlink_to(shutil.which(cmd))
+        if utility == "shasum" and shutil.which("perl"):
+            (self.shims / "perl").symlink_to(shutil.which("perl"))
+        self.env["PATH"] = str(self.shims)
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_native_checksum_uses_sha256sum_without_shasum(self):
+        self.use_only_checksum_tool("sha256sum")
+        self.prepare("linux-amd64")
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / ".soulsteads/bin/soulsteads-skillstore").is_symlink())
+        self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_partial_prerelease_sha256sum_only_and_tamper_refusal(self):
+        asset, _, _ = self.partial_release()
+        self.use_only_checksum_tool("sha256sum")
+        archive = self.root / asset
+        original = archive.read_bytes()
+        archive.write_bytes(b"tampered archive")
+        result = self.run_install(args=("--version", self.tag))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Native archive checksum mismatch", result.stderr)
+        self.assertFalse((self.home / ".soulsteads").exists())
+        archive.write_bytes(original)
+        result = self.run_install(args=("--version", self.tag))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / ".soulsteads/bin/soulsteads-skillstore").is_symlink())
+        self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_native_checksum_shasum_fallback(self):
+        self.use_only_checksum_tool("shasum")
+        self.prepare("linux-amd64")
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / ".soulsteads/bin/soulsteads-skillstore").is_symlink())
+        self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_legacy_wheel_with_only_sha256sum_refuses_wrong_digest(self):
+        self.use_only_checksum_tool("sha256sum")
+        self.tag = "v0.3.0"
+        python = self.shims / "python3"
+        python.unlink()
+        python.symlink_to(sys.executable)
+        wheel = "soulsteads_agent_skillstore-0.3.0-py3-none-any.whl"
+        names = [wheel, "soulsteads_agent_skillstore-0.3.0.tar.gz",
+                 *[f"soulsteads-agent-skillstore-0.3.0-{target}.tar.gz" for target in self.targets],
+                 "soulsteads-agent-skillstore_0.3.0_all.deb", "soulsteads-agent-skillstore.rb"]
+        (self.root / wheel).write_bytes(b"deliberately mismatched synthetic wheel")
+        (self.root / "SHA256SUMS").write_text("".join(f"{'0' * 64}  {name}\n" for name in names))
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Release wheel checksum mismatch", result.stderr)
+        self.assertFalse((self.root / "unexpected-python").exists())
+        self.assertFalse((self.home / ".soulsteads").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
     def test_wrong_manifest_and_version_refuse_without_state(self):
