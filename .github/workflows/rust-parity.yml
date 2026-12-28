@@ -3,6 +3,9 @@ name: Skillstore Rust parity
 on:
   pull_request:
     paths:
+      - 'build.sh'
+      - 'vendor/soulsteads-build/**'
+      - 'vendor/soulsteads-build.sha256'
       - 'rust/**'
       - 'src/skillstore/**'
       - 'tests/conftest.py'
@@ -15,6 +18,9 @@ on:
   push:
     branches: [main]
     paths:
+      - 'build.sh'
+      - 'vendor/soulsteads-build/**'
+      - 'vendor/soulsteads-build.sha256'
       - 'rust/**'
       - 'src/skillstore/**'
       - 'tests/conftest.py'
