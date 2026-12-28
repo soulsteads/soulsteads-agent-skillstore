@@ -578,3 +578,157 @@ impl Marketplace {
         Ok(items)
     }
 }
+
+/// A test-router session is bound to the current membership and review grant.
+/// It is not a product credential, authorization token or durable session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SessionStamp {
+    membership: MembershipId,
+    revision: i64,
+    review_grant: Option<(i64, bool)>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct PublicationEvidence {
+    pub visibility: String,
+    pub reviewed_digest: [u8; 32],
+    pub publisher: PublisherId,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Detail {
+    pub metadata: Metadata,
+    pub publications: Vec<PublicationEvidence>,
+}
+
+// Exact joined publication and approval readback. Do not return private
+// reviewer membership, grant generation, tenant or workspace identifiers.
+const DETAIL_SELECT: &str = "
+SELECT k.publisher_id,k.id,r.id,k.name,r.version,r.digest,r.min_harness,r.permissions,
+       p.visibility,a.digest,p.publisher_id,m.principal_id<>u.principal_id
+FROM marketplace_publications AS p
+JOIN marketplace_revisions AS r ON r.tenant_id=p.tenant_id
+ AND r.workspace_id=p.workspace_id AND r.package_id=p.package_id AND r.id=p.revision_id
+JOIN marketplace_packages AS k ON k.tenant_id=r.tenant_id
+ AND k.workspace_id=r.workspace_id AND k.id=r.package_id
+JOIN marketplace_reviews AS a ON a.tenant_id=p.tenant_id
+ AND a.workspace_id=p.workspace_id AND a.package_id=p.package_id
+ AND a.revision_id=p.revision_id AND a.id=p.review_id
+JOIN memberships AS m ON m.tenant_id=a.tenant_id
+ AND m.workspace_id=a.workspace_id AND m.id=a.reviewer_membership
+JOIN publishers AS u ON u.tenant_id=k.tenant_id AND u.id=k.publisher_id
+";
+
+fn detail_rows(
+    db: &Connection,
+    pred: &str,
+    bindings: impl rusqlite::Params,
+) -> Result<Option<Detail>> {
+    // pred is one of two fixed internal query suffixes, never user input.
+    let sql = format!("{DETAIL_SELECT}{pred} ORDER BY p.visibility LIMIT 3");
+    let mut stmt = db.prepare(&sql)?;
+    let rows = stmt.query_map(bindings, |row| {
+        let meta = metadata(row)?;
+        let evidence = PublicationEvidence {
+            visibility: row.get(8)?,
+            reviewed_digest: fixed(row, 9)?,
+            publisher: PublisherId(fixed(row, 10)?),
+        };
+        let independent: bool = row.get(11)?;
+        Ok((meta, evidence, independent))
+    })?;
+    let mut detail: Option<Detail> = None;
+    for row in rows {
+        let (meta, evidence, independent) = row?;
+        if !independent
+            || evidence.reviewed_digest != meta.digest
+            || evidence.publisher != meta.publisher
+            || !matches!(evidence.visibility.as_str(), "team" | "public")
+        {
+            return Err(Error::Storage);
+        }
+        match &mut detail {
+            Some(existing) => {
+                // A public selector may be ambiguous across workspaces.
+                // Never collapse multiple matching public records.
+                if existing.metadata != meta
+                    || existing
+                        .publications
+                        .iter()
+                        .any(|p| p.visibility == evidence.visibility)
+                {
+                    return Err(Error::Refused);
+                }
+                existing.publications.push(evidence);
+            }
+            None => {
+                detail = Some(Detail {
+                    metadata: meta,
+                    publications: vec![evidence],
+                });
+            }
+        }
+    }
+    Ok(detail)
+}
+
+impl Marketplace {
+    pub(super) fn session_stamp(
+        &mut self,
+        subject: VerifiedSubject,
+        scope: Scope,
+    ) -> Result<SessionStamp> {
+        let tx = self.authority.db.transaction()?;
+        let member = Repository::member(&tx, subject, scope)?;
+        let review_grant = tx
+            .query_row(
+                "SELECT generation,enabled FROM reviewer_grants
+             WHERE tenant_id=?1 AND workspace_id=?2 AND membership_id=?3",
+                params![scope.tenant.0, scope.workspace.0, member.id.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(SessionStamp {
+            membership: member.id,
+            revision: member.revision,
+            review_grant,
+        })
+    }
+
+    pub(super) fn team_detail(
+        &mut self,
+        subject: VerifiedSubject,
+        scope: Scope,
+        package: PackageId,
+        revision: RevisionId,
+    ) -> Result<Option<Detail>> {
+        let tx = self.authority.db.transaction()?;
+        if !Repository::member(&tx, subject, scope)?.grants.read_catalog {
+            return Err(Error::Refused);
+        }
+        let detail = detail_rows(
+            &tx,
+            "WHERE p.tenant_id=?1 AND p.workspace_id=?2 AND p.package_id=?3 AND p.revision_id=?4",
+            params![scope.tenant.0, scope.workspace.0, package.0, revision.0],
+        )?;
+        tx.commit()?;
+        Ok(detail)
+    }
+
+    pub(super) fn public_detail(
+        &mut self,
+        publisher: PublisherId,
+        package: PackageId,
+        revision: RevisionId,
+    ) -> Result<Option<Detail>> {
+        let tx = self.authority.db.transaction()?;
+        let detail = detail_rows(
+            &tx,
+            "WHERE p.visibility='public' AND k.publisher_id=?1 AND p.package_id=?2 AND p.revision_id=?3",
+            params![publisher.0, package.0, revision.0],
+        )?;
+        tx.commit()?;
+        Ok(detail)
+    }
+}
