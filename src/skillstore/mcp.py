@@ -20,7 +20,7 @@ TOOLS=[
     tool("inspect","Inspect source, immutable digest, review and versions.",{"name":"Skill name","version":"Exact version; omitted lists versions"},["name"]),
     tool("preview","Inspect update diff before selective adoption; refuses local modifications.",{"name":"Skill name","version":"Exact reviewed version"},["name"]),
     tool("install","Install a reviewed skill into the configured target. Refuses active registered sessions or local changes.",{"name":"Skill name","version":"Exact version"},["name","version"]),
-    tool("rollback","Restore a prior locally cached reviewed version; preserves history and refuses local changes.",{"name":"Skill name","version":"Prior installed version"},["name","version"]),
+    tool("rollback","Restore a prior locally cached reviewed version; preserves history and refuses local changes.",{"name":"Skill name","version":"Prior installed version","digest":"Exact sha256: digest from status history when a version has different contents"},["name","version"]),
     tool("uninstall","Remove a clean Skillstore-owned skill from discovery while preserving offline recovery history.",{"name":"Skill name"},["name"]),
     tool("status","Inspect installed provenance and active session registrations.",{}),
 ]

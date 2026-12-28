@@ -122,6 +122,7 @@ def parser():
         if command == "preview":
             q.add_argument("--no-recover", action="store_true", help="refuse pending installation recovery")
     q = target_parser(s, "rollback")
+    q.add_argument("--digest", help="exact sha256: digest from status history")
     q.add_argument("name")
     q.add_argument("version")
     target_parser(s, "uninstall").add_argument("name")
@@ -260,7 +261,7 @@ def execute(a):
         return report
     if target is not None:
         if c=="status": return target.status(recover=not a.no_recover)
-        if c=="rollback": return target.rollback(a.name,a.version)
+        if c=="rollback": return target.rollback(a.name,a.version,digest=a.digest)
         if c=="uninstall": return target.uninstall(a.name)
         if c=="migrate-state": return target.migrate_state()
         if c=="session-begin": return target.session_begin(a.label)

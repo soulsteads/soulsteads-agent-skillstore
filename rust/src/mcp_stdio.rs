@@ -57,7 +57,7 @@ pub fn definitions(contribution: bool, backup: bool) -> Vec<Value> {
         tool("install", "Install a reviewed skill into the configured target. Refuses active registered sessions or local changes.",
             &[("name", "Skill name"), ("version", "Exact version")], &["name", "version"]),
         tool("rollback", "Restore a prior locally cached reviewed version; preserves history and refuses local changes.",
-            &[("name", "Skill name"), ("version", "Prior installed version")], &["name", "version"]),
+            &[("name", "Skill name"), ("version", "Prior installed version"), ("digest", "Exact sha256: digest from status history when a version has different contents")], &["name", "version"]),
         tool("uninstall", "Remove a clean Skillstore-owned skill from discovery while preserving offline recovery history.",
             &[("name", "Skill name")], &["name"]),
         tool("status", "Inspect installed provenance and active session registrations.", &[], &[]),
@@ -275,7 +275,7 @@ mod tests {
         let catalog = serde_json::to_vec(&definitions(true, true)).unwrap();
         assert_eq!(
             format!("{:x}", Sha256::digest(catalog)),
-            "4cf22f7ddf94da0b6f9a63e3f9a20dde2636e1bdf16cc145876bc4d56bb564ed"
+            "634131e585499a057c179dbe5ea35c1113371c283291209ef95631d33cbed268"
         );
         assert_eq!(definitions(false, false).len(), 7);
         assert_eq!(definitions(true, false).len(), 9);

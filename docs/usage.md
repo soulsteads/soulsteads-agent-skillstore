@@ -1060,6 +1060,14 @@ block replacement: preserve them first. History is retained, including the bad
 version, for inspection. A rollback may intentionally recover a version later
 withdrawn upstream; the offline receipt is historical evidence, not current approval.
 
+A private assignment and a global release can share a name and version but
+have different contents. If multiple digests match, rollback stops without
+replacing the files. Run `status --target DIR`, identify the desired entry in
+`history` by its receipt and provenance, and copy its full digest, including
+the `sha256:` prefix. Run `rollback NAME VERSION --digest DIGEST --target DIR`
+or pass `digest` to the `skillstore_rollback` MCP tool. An unknown digest
+is refused. Repeated copies of the same digest use the newest matching receipt.
+
 `uninstall NAME --target DIR` removes a clean, owned skill and keeps the last
 version and prior history. `status` shows it under `removed`, and `rollback`
 can restore any retained version without contacting the registry. Removal

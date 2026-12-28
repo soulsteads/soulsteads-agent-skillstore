@@ -65,8 +65,13 @@ pub fn serve(setup: Setup) -> std::io::Result<()> {
                     return install::uninstall(target, required("name")?).map_err(target_error)
                 }
                 "skillstore_rollback" => {
-                    return install::rollback(target, required("name")?, required("version")?)
-                        .map_err(target_error)
+                    return install::rollback_with_digest(
+                        target,
+                        required("name")?,
+                        required("version")?,
+                        val("digest"),
+                    )
+                    .map_err(target_error)
                 }
                 "skillstore_backup_hermes" => {
                     let (home, directory) = setup

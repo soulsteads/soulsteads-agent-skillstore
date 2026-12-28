@@ -8,7 +8,7 @@ import pytest
 
 from skillstore import package
 from skillstore.agent_library import AgentLibrary
-from skillstore.errors import PermissionDenied, UsageError
+from skillstore.errors import Conflict, NotFound, PermissionDenied, UsageError
 from skillstore.install import Installation
 from skillstore.remote import RemoteStore
 from skillstore.server import add_token
@@ -291,3 +291,69 @@ def test_managed_assignment_then_global_update(registry, tmp_path, browser_serve
     assert previous['digest'] == upgraded['digest']
     assert Installation(target).rollback('sample-skill', '1.0.0')['provenance'] == receipt['provenance']
     assert live.read_bytes() == original
+
+
+def test_offline_rollback_selects_digest_for_shared_version(registry, tmp_path, browser_server):
+    store, tokens = registry
+    root = tmp_path / 'sample-skill'
+    target = tmp_path / 'skills'
+    live = target / 'sample-skill' / 'SKILL.md'
+
+    def command(*args, fails=False):
+        p = subprocess.run([NATIVE, '--store', url.rstrip('/'), *args, '--target', target],
+                           env={**os.environ, 'SKILLSTORE_TOKEN': tokens['alice']},
+                           capture_output=True, text=True, timeout=10)
+        if fails:
+            assert p.returncode != 0
+            return p.stderr
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    with browser_server(store.root) as url:
+        def deploy(n, version, text, *audience):
+            write_skill(root, text)
+            cli(url, tokens['author'], 'save', root, '--expected-revision', n - 1)
+            ticket = cli(url, tokens['author'], 'submit', root.name, n, version, *audience)
+            cli(url, tokens['reviewer'], 'decide', ticket['id'], 'approve', *audience)
+            selector = ('--assigned', ticket['id']) if audience else ('--version', version)
+            return command('install', root.name, *selector)
+
+        private = deploy(1, '1.0.0', 'Alice only', '--agents', 'alice')
+        shared = deploy(2, '1.0.0', 'Global')
+        latest = deploy(3, '2.0.0', 'Next')
+        assert private['digest'] != shared['digest']
+
+    # No registry is running. A missing or unknown selector must leave the
+    # original installation and its history untouched.
+    args = ('rollback', root.name, '1.0.0')
+    unknown = 'sha256:' + '0' * 64
+    before = command('status')
+    assert '--digest' in command(*args, fails=True)
+    command(*args, '--digest', unknown, fails=True)
+    command(*args, '--digest', private['digest'][:16], fails=True)
+    legacy = Installation(target)
+    with pytest.raises(Conflict, match='digest'):
+        legacy.rollback(root.name, '1.0.0')
+    with pytest.raises(NotFound):
+        legacy.rollback(root.name, '1.0.0', digest=unknown)
+    assert command('status') == before
+    assert live.read_bytes() == (root / 'SKILL.md').read_bytes()
+    for receipt, label in [(private, b'Alice only'), (shared, b'Global')]:
+        selected = command(*args, '--digest', receipt['digest'])
+        assert selected['provenance'] == receipt['provenance']
+        assert selected['digest'] == receipt['digest'] and label in live.read_bytes()
+    assert legacy.rollback(root.name, '1.0.0', digest=private['digest'])['digest'] == private['digest']
+    assert command('rollback', root.name, '2.0.0')['digest'] == latest['digest']
+    assert '--digest' in command(*args, fails=True)
+    requests = [
+        {'jsonrpc': '2.0', 'id': i, 'method': 'tools/call',
+         'params': {'name': 'skillstore_rollback',
+                    'arguments': {'name': root.name, 'version': '1.0.0', **extra}}}
+        for i, extra in enumerate([{}, {'digest': unknown}, {'digest': shared['digest']}])
+    ]
+    from rust.tests.parity import native_stdio_session
+
+    rows = native_stdio_session([NATIVE, '--store', url.rstrip('/'), 'mcp', '--target', target], requests)
+    replies = [row['result'] for row in rows]
+    assert [row['isError'] for row in replies] == [True, True, False]
+    assert json.loads(replies[2]['content'][0]['text'])['digest'] == shared['digest']

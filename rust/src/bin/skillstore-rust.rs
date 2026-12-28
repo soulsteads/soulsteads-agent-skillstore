@@ -21,6 +21,7 @@ Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, propose, proposals, proposal-diff, decide
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
   preview or install NAME [--version VERSION | --assigned ID] --target PATH
+  rollback NAME VERSION [--digest sha256:HEX] --target PATH
 Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
   tracked profile, owners, list, history NAME, save PATH --expected-revision N, get NAME N OUTPUT.
   tracked submit NAME N VERSION [--agents ID,ID] (all agents when omitted).
@@ -614,7 +615,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             1,
         ),
         "status" => (&["target", "harness", "scope", "root"], &["no-recover"], 0),
-        "rollback" => (&["target", "harness", "scope", "root"], &[], 2),
+        "rollback" => (&["target", "harness", "scope", "root", "digest"], &[], 2),
         "migrate-state" => (&["target", "harness", "scope", "root"], &[], 0),
         "uninstall" | "session-begin" | "session-end" => {
             (&["target", "harness", "scope", "root"], &[], 1)
@@ -831,7 +832,12 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             target()?,
             opts.get("no-recover").is_none(),
         )?),
-        "rollback" => Ok(managed_install::rollback(target()?, &p[0], &p[1])?),
+        "rollback" => Ok(managed_install::rollback_with_digest(
+            target()?,
+            &p[0],
+            &p[1],
+            opts.get("digest"),
+        )?),
         "uninstall" => Ok(managed_install::uninstall(target()?, &p[0])?),
         "session-begin" => Ok(managed_install::session_begin(target()?, &p[0])?),
         "session-end" => Ok(managed_install::session_end(target()?, &p[0])?),

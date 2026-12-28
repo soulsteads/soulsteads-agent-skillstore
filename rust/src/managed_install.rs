@@ -559,6 +559,15 @@ pub fn rollback(
     name: &str,
     version: &str,
 ) -> Result<Value, ManagedError> {
+    rollback_with_digest(target, name, version, None)
+}
+
+pub fn rollback_with_digest(
+    target: impl AsRef<Path>,
+    name: &str,
+    version: &str,
+    digest: Option<&str>,
+) -> Result<Value, ManagedError> {
     name_check(name)?;
     let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
     let guard = layout
@@ -574,11 +583,29 @@ pub fn rollback(
     let entries = receipt["history"]
         .as_array()
         .ok_or_else(|| refuse("installation has malformed history"))?;
-    let history = entries
+    let mut matches = entries
         .iter()
         .rev()
-        .find(|entry| entry["receipt"]["version"] == version)
-        .ok_or_else(|| refuse("version is not in local recovery history"))?;
+        .map(|entry| (entry, &entry["receipt"]))
+        .filter(|(_, record)| record["version"] == version);
+    // A selected approval and a global release may have different contents
+    // under the same version. Keep newest-first selection for duplicate bytes.
+    let history = if let Some(digest) = digest {
+        matches
+            .find(|(_, record)| record["digest"] == digest)
+            .ok_or_else(|| refuse("version and digest are not in local recovery history"))?
+            .0
+    } else {
+        let (entry, record) = matches
+            .next()
+            .ok_or_else(|| refuse("version is not in local recovery history"))?;
+        if matches.any(|(_, other)| other["digest"] != record["digest"]) {
+            return Err(refuse(
+                "multiple digests for this version; choose --digest from status history",
+            ));
+        }
+        entry
+    };
     let backup = history["tree"]
         .as_str()
         .filter(|name| backup_suffix(name).is_some())

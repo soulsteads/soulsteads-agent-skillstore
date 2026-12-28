@@ -328,7 +328,7 @@ class Installation:
         self._recover()
         return receipt
 
-    def rollback(self, name, version):
+    def rollback(self, name, version, *, digest=None):
         self._name(name)
         with self.lock(create=False) as meta:
             if meta is None:
@@ -337,9 +337,17 @@ class Installation:
             current = state["installed"].get(name) or state.get("removed", {}).get(name)
             if not current:
                 raise NotFound("skill has no local installation history")
-            entry = next((e for e in reversed(current["history"]) if e["receipt"]["version"] == version), None)
-            if not entry:
-                raise NotFound("version is not in local recovery history")
+            matches = (e for e in reversed(current["history"]) if e["receipt"]["version"] == version)
+            if digest is not None:
+                entry = next((e for e in matches if e["receipt"]["digest"] == digest), None)
+                if not entry:
+                    raise NotFound("version and digest are not in local recovery history")
+            else:
+                entry = next(matches, None)
+                if not entry:
+                    raise NotFound("version is not in local recovery history")
+                if any(e["receipt"]["digest"] != entry["receipt"]["digest"] for e in matches):
+                    raise Conflict("multiple digests for this version; choose --digest from status history")
             pkg._check_relpath(entry["tree"])
             files = pkg.read_tree(self.meta / entry["tree"])
             pkg.verify_digest(files, entry["receipt"]["digest"], "rollback snapshot")
