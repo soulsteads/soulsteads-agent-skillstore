@@ -39,6 +39,71 @@ pub(crate) const SCHEMA_SUBMISSIONS: &str = "CREATE TABLE submissions (
     FOREIGN KEY (owner, name, revision) REFERENCES revisions(owner, name, revision)
 ) WITHOUT ROWID";
 
+// Separate storage is intentional. A legacy server must never see a restricted
+// ticket in the global review queue, even after an in-place rollback.
+pub(crate) const SCHEMA_SELECTED: &str = "CREATE TABLE selected_submissions (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
+    version TEXT NOT NULL, digest TEXT NOT NULL, submitted_by TEXT NOT NULL, submitted_kind TEXT NOT NULL,
+    submitted_at TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('pending', 'reviewed', 'rejected')),
+    reviewer TEXT, decided_at TEXT, note TEXT, agents TEXT NOT NULL,
+    UNIQUE (owner, name, revision, version, agents),
+    FOREIGN KEY (owner, name, revision) REFERENCES revisions(owner, name, revision)
+) WITHOUT ROWID";
+
+pub(crate) fn selected_exists(db: &Connection) -> Result<bool, TrackedReadError> {
+    let mut stmt = db.prepare("SELECT sql FROM sqlite_schema WHERE name='selected_submissions'")?;
+    let mut rows = stmt.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(false);
+    };
+    if normalized(&text(row, 0)?) != normalized(SCHEMA_SELECTED) {
+        return Err(TrackedReadError::Schema);
+    }
+    Ok(true)
+}
+
+/// The on-disk representation is a canonical JSON array. No empty audience,
+/// wildcard, partial match or duplicate can select the global path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Audience(Vec<String>);
+
+impl Audience {
+    pub(crate) fn new(mut ids: Vec<String>) -> Result<Self, TrackedReadError> {
+        if !(1..=64).contains(&ids.len()) {
+            return Err(TrackedReadError::Usage("select between one and 64 agents"));
+        }
+        for id in &ids {
+            owner_id(id)?;
+        }
+        ids.sort();
+        if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(TrackedReadError::Usage("duplicate agent ID"));
+        }
+        Ok(Self(ids))
+    }
+    pub(crate) fn encoded(&self) -> String {
+        serde_json::to_string(&self.0).expect("agent IDs are strings")
+    }
+    fn read(raw: String) -> Result<Self, TrackedReadError> {
+        let ids = serde_json::from_str(&raw).map_err(|_| TrackedReadError::InvalidRow)?;
+        let result = Self::new(ids).map_err(|_| TrackedReadError::InvalidRow)?;
+        if result.encoded() != raw {
+            return Err(TrackedReadError::InvalidRow);
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct AssignedRelease {
+    id: String,
+    name: String,
+    version: String,
+    digest: String,
+    decided_at: String,
+}
+
 #[derive(Debug)]
 pub enum TrackedReadError {
     Usage(&'static str),
@@ -116,6 +181,8 @@ pub struct Submission {
     pub reviewer: Option<String>,
     pub decided_at: Option<String>,
     pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agents: Option<Audience>,
 }
 
 pub struct TrackedLibrary {
@@ -263,7 +330,7 @@ pub(crate) fn revision_number(n: i64) -> Result<i64, TrackedReadError> {
         Err(TrackedReadError::Usage("invalid revision number"))
     }
 }
-fn ticket(s: &str) -> Result<&str, TrackedReadError> {
+pub(crate) fn ticket(s: &str) -> Result<&str, TrackedReadError> {
     if s.len() == 32
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -329,6 +396,11 @@ pub(crate) fn read_submission(row: &Row<'_>) -> Result<Submission, TrackedReadEr
         reviewer: nullable(row, 10)?,
         decided_at: nullable(row, 11)?,
         note: nullable(row, 12)?,
+        agents: if row.as_ref().column_count() > 13 {
+            nullable(row, 13)?.map(Audience::read).transpose()?
+        } else {
+            None
+        },
     })
 }
 
@@ -387,6 +459,35 @@ fn verify_bundle<T>(
     Ok(verified(data, tree))
 }
 
+fn review_source(db: &Connection) -> Result<&'static str, TrackedReadError> {
+    Ok(if selected_exists(db)? {
+        "SELECT *, NULL AS agents FROM submissions UNION ALL SELECT * FROM selected_submissions"
+    } else {
+        "SELECT * FROM submissions"
+    })
+}
+
+pub(crate) fn submitted(db: &Connection, id: &str) -> Result<Submission, TrackedReadError> {
+    let missing = TrackedReadError::NotFound("no matching review submission");
+    let sql = if let Some(suffix) = id.strip_prefix("selected-") {
+        ticket(suffix)?;
+        if !selected_exists(db)? {
+            return Err(missing);
+        }
+        "SELECT * FROM selected_submissions WHERE id=?1"
+    } else {
+        ticket(id)?;
+        "SELECT * FROM submissions WHERE id=?1"
+    };
+    let mut query = db.prepare(sql)?;
+    let mut rows = query.query([id])?;
+    let row = read_submission(rows.next()?.ok_or(missing)?)?;
+    if row.agents.is_some() != id.starts_with("selected-") {
+        return Err(TrackedReadError::InvalidRow);
+    }
+    Ok(row)
+}
+
 impl TrackedLibrary {
     /// Open the fixed private SQLite path, never creating the DB or replaying
     /// sidecars. The caller is responsible for authorizing each read.
@@ -431,7 +532,16 @@ impl TrackedLibrary {
         let Some(db) = &self.db else {
             return Ok(Vec::new());
         };
-        let mut query = db.prepare(r#"SELECT DISTINCT "owner" FROM "revisions" WHERE "owner">?1 ORDER BY "owner" LIMIT ?2"#)?;
+        // An agent with an assignment has a profile before its first save.
+        let source = if selected_exists(db)? {
+            "SELECT owner FROM revisions UNION SELECT j.value AS owner
+             FROM selected_submissions s, json_each(s.agents) j WHERE s.status='reviewed'"
+        } else {
+            "SELECT DISTINCT owner FROM revisions"
+        };
+        let mut query = db.prepare(&format!(
+            "SELECT owner FROM ({source}) WHERE owner>?1 ORDER BY owner LIMIT ?2"
+        ))?;
         let mut rows = query.query(params![after, MAX_ROWS_PER_PAGE])?;
         let mut result = Vec::new();
         while let Some(row) = rows.next()? {
@@ -507,20 +617,125 @@ impl TrackedLibrary {
 
     /// Caller must verify designated human reviewer access before calling.
     pub fn submission(&self, id: &str) -> Result<Submission, TrackedReadError> {
-        let id = ticket(id)?;
-        let db = self
-            .db
-            .as_ref()
-            .ok_or(TrackedReadError::NotFound("no matching review submission"))?;
-        let mut query = db.prepare(
-            r#"SELECT "id","owner","name","revision","version","digest",
-            "submitted_by","submitted_kind","submitted_at","status","reviewer","decided_at","note"
-            FROM "submissions" WHERE "id" = ?1"#,
-        )?;
-        let mut rows = query.query([id])?;
-        read_submission(
-            rows.next()?
+        submitted(
+            self.db
+                .as_ref()
                 .ok_or(TrackedReadError::NotFound("no matching review submission"))?,
+            id,
+        )
+    }
+
+    pub(crate) fn profile(&self, owner: &str) -> Result<serde_json::Value, TrackedReadError> {
+        let owner = owner_id(owner)?;
+        let mut skills = 0_i64;
+        let mut revisions = 0_i64;
+        let mut assigned = 0_i64;
+        if let Some(db) = &self.db {
+            (skills, revisions) = db.query_row(
+                "SELECT COUNT(DISTINCT name), COUNT(*) FROM revisions WHERE owner=?1",
+                [owner],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if selected_exists(db)? {
+                assigned = db.query_row(
+                    "SELECT COUNT(*) FROM selected_submissions s WHERE status='reviewed'
+                     AND EXISTS(SELECT 1 FROM json_each(s.agents) WHERE value=?1)",
+                    [owner],
+                    |row| row.get(0),
+                )?;
+            }
+        }
+        Ok(
+            serde_json::json!({"owner":owner,"skills":skills,"revisions":revisions,"assigned":assigned}),
+        )
+    }
+
+    pub(crate) fn promotions(
+        &self,
+        owner: &str,
+        after: Option<&str>,
+    ) -> Result<Vec<Submission>, TrackedReadError> {
+        let owner = owner_id(owner)?;
+        let Some(db) = &self.db else {
+            return Ok(Vec::new());
+        };
+        if let Some(cursor) = after {
+            ticket(cursor.strip_prefix("selected-").unwrap_or(cursor))?;
+        }
+        let all = review_source(db)?;
+        let mut query = db.prepare(&format!(
+            "SELECT * FROM ({all}) WHERE owner=?1 AND id>?2 ORDER BY id LIMIT ?3"
+        ))?;
+        let mut rows = query.query(params![owner, after.unwrap_or(""), MAX_ROWS_PER_PAGE])?;
+        let mut result = Vec::new();
+        while let Some(row) = rows.next()? {
+            result.push(read_submission(row)?)
+        }
+        Ok(result)
+    }
+
+    /// Filter inside the snapshot before applying the limit. Recipients see
+    /// only the approved artifact identity, never private provenance or peers.
+    pub(crate) fn assigned(
+        &self,
+        owner: &str,
+        after: Option<&str>,
+    ) -> Result<Vec<AssignedRelease>, TrackedReadError> {
+        let owner = owner_id(owner)?;
+        let after = match after {
+            Some(id) => {
+                ticket(id.strip_prefix("selected-").unwrap_or(""))?;
+                id
+            }
+            None => "",
+        };
+        let Some(db) = &self.db else {
+            return Ok(Vec::new());
+        };
+        if !selected_exists(db)? {
+            return Ok(Vec::new());
+        }
+        let mut query = db.prepare("SELECT * FROM selected_submissions AS s
+            WHERE id>?1 AND status='reviewed' AND EXISTS(SELECT 1 FROM json_each(s.agents) WHERE value=?2)
+            ORDER BY id LIMIT ?3")?;
+        let mut rows = query.query(params![after, owner, MAX_ROWS_PER_PAGE])?;
+        let mut releases = Vec::new();
+        while let Some(row) = rows.next()? {
+            let s = read_submission(row)?;
+            if !s.agents.is_some_and(|a| a.0.iter().any(|id| id == owner)) {
+                return Err(TrackedReadError::InvalidRow);
+            }
+            releases.push(AssignedRelease {
+                id: s.id,
+                name: s.name,
+                version: s.version,
+                digest: s.digest,
+                decided_at: s.decided_at.ok_or(TrackedReadError::InvalidRow)?,
+            });
+        }
+        Ok(releases)
+    }
+
+    pub(crate) fn assigned_package(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<u8>, TrackedReadError> {
+        owner_id(owner)?;
+        if !id.starts_with("selected-") {
+            return Err(TrackedReadError::NotFound("no matching review submission"));
+        }
+        let row = self.submission(id)?;
+        if row.status != "reviewed" || !row.agents.is_some_and(|a| a.0.iter().any(|id| id == owner))
+        {
+            return Err(TrackedReadError::NotFound("no matching review submission"));
+        }
+        bundle(
+            self.db.as_ref().expect("submission requires a database"),
+            &row.owner,
+            &row.name,
+            row.revision,
+            Some(&row.digest),
         )
     }
 
@@ -532,12 +747,12 @@ impl TrackedLibrary {
         let Some(db) = &self.db else {
             return Ok(Vec::new());
         };
-        let mut query = db.prepare(
-            r#"SELECT "id","owner","name","revision","version","digest",
-            "submitted_by","submitted_kind","submitted_at","status","reviewer","decided_at","note"
-            FROM "submissions" WHERE "status"='pending' AND ("submitted_at","id")>(?1,?2)
-            ORDER BY "submitted_at","id" LIMIT ?3"#,
-        )?;
+        let all = review_source(db)?;
+        let mut query = db.prepare(&format!(
+            "SELECT * FROM ({all})
+            WHERE status='pending' AND (submitted_at,id)>(?1,?2)
+            ORDER BY submitted_at,id LIMIT ?3"
+        ))?;
         let mut rows = query.query(params![at, id, MAX_ROWS_PER_PAGE])?;
         let mut output = Vec::new();
         while let Some(row) = rows.next()? {

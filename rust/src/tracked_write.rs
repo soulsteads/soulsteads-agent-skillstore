@@ -10,8 +10,9 @@ use crate::{
     package,
     tracked_schema::{
         bundle, clean_header, owner_id, read_revision, read_submission, revision_number,
-        skill_name, validate_schema, Revision, Submission, TrackedReadError, APPLICATION_ID,
-        SCHEMA_REVISIONS, SCHEMA_SUBMISSIONS, USER_VERSION,
+        selected_exists, skill_name, validate_schema, Audience, Revision, Submission,
+        TrackedReadError, APPLICATION_ID, SCHEMA_REVISIONS, SCHEMA_SELECTED, SCHEMA_SUBMISSIONS,
+        USER_VERSION,
     },
     validation::{self, Report},
     version::{Version, VersionError},
@@ -34,7 +35,6 @@ const MAX_INPUT_BYTES: usize = 40 * 1024 * 1024;
 const DB_FILE: &str = "library.sqlite3";
 const ROW_COLUMNS: &str =
     r#""owner","name","revision","digest","description","saved_by","saved_at""#;
-const SUBMISSION_COLUMNS: &str = r#""id","owner","name","revision","version","digest","submitted_by","submitted_kind","submitted_at","status","reviewer","decided_at","note""#;
 
 pub struct SaveRequest<'a> {
     pub owner: &'a str,
@@ -342,6 +342,14 @@ pub fn submit(
     root: impl AsRef<Path>,
     req: SubmitRequest<'_>,
 ) -> Result<Submission, TrackedWriteError> {
+    submit_for(root, req, None)
+}
+
+pub(crate) fn submit_for(
+    root: impl AsRef<Path>,
+    req: SubmitRequest<'_>,
+    agents: Option<Audience>,
+) -> Result<Submission, TrackedWriteError> {
     let owner = owner_id(req.owner)?;
     let actor = owner_id(req.actor)?;
     let name = skill_name(req.name)?;
@@ -349,24 +357,36 @@ pub fn submit(
     if !matches!(req.actor_kind, "agent" | "human" | "service") {
         return Err(TrackedWriteError::Usage("invalid submitting actor kind"));
     }
+    let invalid_version = if agents.is_some() {
+        "invalid selected release version"
+    } else {
+        "invalid global release version"
+    };
     if req.version.len() > 128 {
-        return Err(TrackedWriteError::Usage("invalid global release version"));
+        return Err(TrackedWriteError::Usage(invalid_version));
     }
     match Version::parse(req.version) {
         Ok(_) => {}
-        Err(VersionError::Syntax) => {
-            return Err(TrackedWriteError::Usage("invalid global release version"))
-        }
+        Err(VersionError::Syntax) => return Err(TrackedWriteError::Usage(invalid_version)),
         Err(error) => return Err(TrackedWriteError::Version(error)),
     }
     let mut db = open_writer(root.as_ref())?;
     let tx = transaction(&mut db)?;
+    let encoded = agents.as_ref().map(Audience::encoded);
     let existing = {
+        let (source, scope) = if encoded.is_some() {
+            if !selected_exists(&tx)? {
+                tx.execute_batch(SCHEMA_SELECTED)?;
+            }
+            ("selected_submissions", "agents=?5")
+        } else {
+            ("submissions", "?5 IS NULL")
+        };
         let mut statement = tx.prepare(&format!(
-            r#"SELECT {SUBMISSION_COLUMNS} FROM "submissions"
-               WHERE "owner"=?1 AND "name"=?2 AND "revision"=?3 AND "version"=?4"#
+            "SELECT * FROM {source}
+             WHERE owner=?1 AND name=?2 AND revision=?3 AND version=?4 AND {scope}"
         ))?;
-        let mut rows = statement.query(params![owner, name, revision, req.version])?;
+        let mut rows = statement.query(params![owner, name, revision, req.version, encoded])?;
         rows.next()?.map(read_submission).transpose()?
     };
     if let Some(ticket) = existing {
@@ -392,14 +412,38 @@ pub fn submit(
             return Err(TrackedWriteError::ReviewVersionConflict);
         }
     }
-    let id = new_ticket()?;
-    tx.execute(
-        r#"INSERT INTO "submissions" ("id","owner","name","revision","version","digest","submitted_by",
+    let id = if let Some(audience) = encoded {
+        let id = format!("selected-{}", new_ticket()?);
+        tx.execute(
+            "INSERT INTO selected_submissions (id,owner,name,revision,version,digest,submitted_by,
+             submitted_kind,submitted_at,status,agents)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',?10)",
+            params![
+                &id,
+                owner,
+                name,
+                revision,
+                req.version,
+                &digest,
+                actor,
+                req.actor_kind,
+                req.now,
+                audience
+            ],
+        )?;
+        id
+    } else {
+        let id = new_ticket()?;
+        tx.execute(
+            r#"INSERT INTO "submissions" ("id","owner","name","revision","version","digest","submitted_by",
             "submitted_kind","submitted_at","status") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending')"#,
-        params![&id, owner, name, revision, req.version, &digest, actor, req.actor_kind, req.now],
-    )?;
+            params![&id, owner, name, revision, req.version, &digest, actor, req.actor_kind, req.now],
+        )?;
+        id
+    };
     tx.commit()?;
     Ok(Submission {
+        agents,
         id,
         owner: owner.into(),
         name: name.into(),

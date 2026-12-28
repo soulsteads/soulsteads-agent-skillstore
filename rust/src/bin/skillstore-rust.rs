@@ -21,6 +21,10 @@ Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, propose, proposals, proposal-diff, decide
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
 Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
+  tracked profile, owners, list, history NAME, save PATH --expected-revision N, get NAME N OUTPUT.
+  tracked submit NAME N VERSION [--agents ID,ID] (all agents when omitted).
+  tracked reviews, review-get ID OUTPUT, decide ID approve|reject [--agents ID,ID] [--note TEXT].
+  tracked promotions, assigned, assigned-get ID OUTPUT. Operators select an agent with --owner ID.
   Optional loopback settings: serve --web-settings FILE [--private-read].
 Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
@@ -1055,15 +1059,18 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 ));
             }
             let (flags, count): (&[&str], usize) = match subgroup.as_str() {
+                "profile" => (&["owner"], 0),
+                "assigned" | "promotions" => (&["owner", "after-id"], 0),
+                "assigned-get" => (&["owner"], 2),
                 "owners" => (&["after-owner"], 0),
                 "list" => (&["owner", "after-name"], 0),
                 "history" => (&["owner", "before-revision"], 1),
                 "save" => (&["owner", "expected-revision"], 1),
                 "get" => (&["owner"], 3),
-                "submit" => (&["owner"], 3),
+                "submit" => (&["owner", "agents"], 3),
                 "reviews" => (&["after-id"], 0),
                 "review-get" => (&[], 2),
-                "decide" => (&["note"], 2),
+                "decide" => (&["note", "agents"], 2),
                 _ => return Err(Failure::usage("unknown tracked subcommand")),
             };
             let opts = Options::parse(&args[1..], flags, &[])?;
@@ -1074,6 +1081,21 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     .map_err(|_| Failure::usage("invalid revision number"))
             };
             let (method, params, output) = match subgroup.as_str() {
+                "profile" => ("tracked_profile", json!({"owner":opts.get("owner")}), None),
+                "assigned" | "promotions" => (
+                    if subgroup == "assigned" {
+                        "tracked_assigned"
+                    } else {
+                        "tracked_promotions"
+                    },
+                    json!({"owner":opts.get("owner"),"after_id":opts.get("after-id")}),
+                    None,
+                ),
+                "assigned-get" => (
+                    "tracked_assigned_package",
+                    json!({"owner":opts.get("owner"),"id":p[0]}),
+                    Some(&p[1]),
+                ),
                 "owners" => (
                     "tracked_owners",
                     json!({"after_owner":opts.get("after-owner")}),
@@ -1123,6 +1145,20 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     None,
                 ),
                 _ => unreachable!(),
+            };
+            let (method, params) = if let Some(agents) = opts.get("agents") {
+                let mut selected = params;
+                selected["agents"] = json!(agents.split(',').map(str::trim).collect::<Vec<_>>());
+                (
+                    if subgroup == "submit" {
+                        "tracked_submit_selected"
+                    } else {
+                        "tracked_decide_selected"
+                    },
+                    selected,
+                )
+            } else {
+                (method, params)
             };
             let result = remote.call(method, params)?;
             if let Some(output) = output {

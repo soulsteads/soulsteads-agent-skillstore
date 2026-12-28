@@ -451,7 +451,7 @@ fn tracked(
     method: &str,
     params: &Params,
 ) -> Result<Value> {
-    use crate::tracked_schema::TrackedLibrary;
+    use crate::tracked_schema::{Audience, TrackedLibrary};
     let operator = actor.kind == "human" && actor.tracked_operator;
     let can_review = || -> Result<bool> {
         if actor.kind != "human" {
@@ -476,6 +476,22 @@ fn tracked(
             "agent library access denied; operators must select an agent",
         ))
     };
+    let audience = || -> Result<Audience> {
+        let ids = params
+            .get("agents")
+            .and_then(Value::as_array)
+            .filter(|ids| ids.len() <= 64)
+            .ok_or_else(|| RpcError::usage("select between one and 64 agents"))?;
+        let parsed = ids
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| RpcError::usage("invalid agent ID"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Audience::new(parsed)?)
+    };
     let revision = |key| -> Result<i64> {
         params
             .get(key)
@@ -487,6 +503,29 @@ fn tracked(
         "tracked_access" => {
             known(method, params, &[])?;
             Ok(json!({"own": actor.kind == "agent", "operate": operator, "review": can_review()?}))
+        }
+        "tracked_profile" => {
+            known(method, params, &["owner"])?;
+            let owner = owner()?;
+            Ok(TrackedLibrary::open(root)?.profile(owner)?)
+        }
+        "tracked_assigned" | "tracked_promotions" => {
+            known(method, params, &["owner", "after_id"])?;
+            let owner = owner()?;
+            let after = optional(params, "after_id")?;
+            let library = TrackedLibrary::open(root)?;
+            if method == "tracked_assigned" {
+                Ok(json!(library.assigned(owner, after)?))
+            } else {
+                Ok(json!(library.promotions(owner, after)?))
+            }
+        }
+        "tracked_assigned_package" => {
+            known(method, params, &["owner", "id"])?;
+            let owner = owner()?;
+            let bytes =
+                TrackedLibrary::open(root)?.assigned_package(owner, string(params, "id")?)?;
+            Ok(json!({"package_b64":STANDARD.encode(bytes)}))
         }
         "tracked_save" => {
             use crate::tracked_write::{self, SaveRequest};
@@ -515,20 +554,30 @@ fn tracked(
                 }
             )?))
         }
-        "tracked_submit" => {
+        "tracked_submit" | "tracked_submit_selected" => {
             use crate::tracked_write::{self, SubmitRequest};
-            known(
-                method,
-                params,
-                &["owner", "name", "revision", "version", "guard_version"],
-            )?;
+            let agents = if method == "tracked_submit_selected" {
+                known(
+                    method,
+                    params,
+                    &["owner", "name", "revision", "version", "agents"],
+                )?;
+                Some(audience()?)
+            } else {
+                known(
+                    method,
+                    params,
+                    &["owner", "name", "revision", "version", "guard_version"],
+                )?;
+                None
+            };
             let owner = owner()?;
             let guard_version = match params.get("guard_version") {
                 None => false,
                 Some(Value::Bool(value)) => *value,
                 _ => return Err(RpcError::usage("guard_version must be a boolean")),
             };
-            Ok(json!(tracked_write::submit(
+            Ok(json!(tracked_write::submit_for(
                 root,
                 SubmitRequest {
                     owner,
@@ -539,7 +588,8 @@ fn tracked(
                     version: string(params, "version")?,
                     guard_version,
                     now: &crate::submission::timestamp(),
-                }
+                },
+                agents
             )?))
         }
         "tracked_owners" => {
@@ -584,19 +634,26 @@ fn tracked(
             )?;
             Ok(json!({"package_b64": STANDARD.encode(bytes)}))
         }
-        "tracked_decide" => {
-            known(method, params, &["id", "decision", "note"])?;
+        "tracked_decide" | "tracked_decide_selected" => {
+            let agents = if method == "tracked_decide_selected" {
+                known(method, params, &["id", "decision", "note", "agents"])?;
+                Some(audience()?)
+            } else {
+                known(method, params, &["id", "decision", "note"])?;
+                None
+            };
             if !can_review()? {
                 return Err(RpcError::forbidden(
                     "a designated human reviewer is required",
                 ));
             }
-            Ok(json!(crate::tracked_publication::decide(
+            Ok(json!(crate::tracked_publication::decide_for(
                 root,
                 actor,
                 string(params, "id")?,
                 string(params, "decision")?,
-                optional(params, "note")?.unwrap_or("")
+                optional(params, "note")?.unwrap_or(""),
+                agents.as_ref()
             )?))
         }
         "tracked_reviews" => {

@@ -2,7 +2,7 @@
 //! private BEGIN IMMEDIATE transaction is held, never in the reverse order.
 use crate::{
     package,
-    tracked_schema::{bundle, owner_id, read_submission, Submission, TrackedReadError},
+    tracked_schema::{bundle, owner_id, submitted, Audience, Submission, TrackedReadError},
     tracked_write::{open_writer, transaction, TrackedWriteError},
     validation::{self, Report},
 };
@@ -109,11 +109,61 @@ impl DecisionContext<'_> {
         format!("tracked-approval-{}", self.row.id)
     }
 
+    /// Called with the policy lock held. Verify the pinned artifact without
+    /// opening a release directory, staging global state or emitting public audit.
+    pub(crate) fn resolve_selected(&mut self) -> Result<(), DecisionError> {
+        if self.row.agents.is_none() || self.reviewed_at.is_some() {
+            return Err(DecisionError::Integrity("invalid selected-agent review"));
+        }
+        (self.authorize)()?;
+        check_policy(
+            ReviewPolicy {
+                allow_self_review: false,
+            },
+            self.req.reviewer,
+            &self.row.submitted_by,
+            &self.author,
+        )?;
+        if self.req.decision == "approve" {
+            bundle(
+                self.db,
+                &self.row.owner,
+                &self.row.name,
+                self.row.revision,
+                Some(&self.row.digest),
+            )?;
+            let overlaps: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM selected_submissions AS s
+                 WHERE s.name=?1 AND s.version=?2 AND s.status='reviewed' AND s.digest<>?3
+                 AND EXISTS(SELECT 1 FROM json_each(s.agents) a JOIN json_each(?4) b ON a.value=b.value))",
+                params![
+                    &self.row.name,
+                    &self.row.version,
+                    &self.row.digest,
+                    self.row.agents.as_ref().map(Audience::encoded)
+                ],
+                |row| row.get(0),
+            )?;
+            if overlaps {
+                return Err(DecisionError::Conflict(
+                    "a selected agent already has another digest for that version",
+                ));
+            }
+        }
+        self.reviewed_at = Some(self.req.now.to_owned());
+        Ok(())
+    }
+
     /// Call once, while holding the global registry lock. Pass read/validated
     /// release JSON for this exact name and version; None means confirmed
     /// absent, not a read error. Returning success from the bridge certifies
     /// any requested global publication and audit are durable.
     pub fn resolve(&mut self, existing: Option<&Value>) -> Result<Resolution, DecisionError> {
+        if self.row.agents.is_some() {
+            return Err(DecisionError::Permission(
+                "a selected-agent ticket cannot be published globally",
+            ));
+        }
         if self.reviewed_at.is_some() {
             return Err(DecisionError::Integrity(
                 "tracked global review resolved twice",
@@ -221,17 +271,19 @@ fn check_policy(
     Ok(())
 }
 
-fn submission(db: &Connection, id: &str) -> Result<Submission, DecisionError> {
-    let mut stmt = db.prepare(r#"SELECT "id","owner","name","revision","version","digest","submitted_by","submitted_kind","submitted_at","status","reviewer","decided_at","note" FROM "submissions" WHERE "id"=?1"#)?;
-    let mut rows = stmt.query(params![id])?;
-    Ok(read_submission(rows.next()?.ok_or(
-        TrackedReadError::NotFound("no matching review submission"),
-    )?)?)
-}
-
 pub fn decide(
     root: impl AsRef<Path>,
     req: DecisionRequest<'_>,
+    authorize: impl FnMut() -> Result<ReviewPolicy, DecisionError>,
+    with_global: impl FnOnce(&mut DecisionContext<'_>) -> Result<(), DecisionError>,
+) -> Result<Submission, DecisionError> {
+    decide_for(root, req, None, authorize, with_global)
+}
+
+pub(crate) fn decide_for(
+    root: impl AsRef<Path>,
+    req: DecisionRequest<'_>,
+    agents: Option<&Audience>,
     mut authorize: impl FnMut() -> Result<ReviewPolicy, DecisionError>,
     with_global: impl FnOnce(&mut DecisionContext<'_>) -> Result<(), DecisionError>,
 ) -> Result<Submission, DecisionError> {
@@ -251,17 +303,22 @@ pub fn decide(
             ))
         }
     };
-    if req.id.len() != 32
-        || !req
-            .id
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
-        return Err(DecisionError::Usage("invalid review ID"));
-    }
+    let suffix = if agents.is_some() {
+        req.id
+            .strip_prefix("selected-")
+            .ok_or(DecisionError::Usage("expected a selected-agent review ID"))?
+    } else {
+        req.id
+    };
+    crate::tracked_schema::ticket(suffix)?;
     let mut db = open_writer(root.as_ref())?;
     let tx = transaction(&mut db)?;
-    let row = submission(&tx, req.id)?;
+    let row = submitted(&tx, req.id)?;
+    if row.agents.as_ref() != agents {
+        return Err(DecisionError::Conflict(
+            "review recipients differ from this submission",
+        ));
+    }
     let author: String = tx.query_row(
         r#"SELECT "saved_by" FROM "revisions" WHERE "owner"=?1 AND "name"=?2 AND "revision"=?3"#,
         params![row.owner, row.name, row.revision], |r| r.get(0),
@@ -291,8 +348,13 @@ pub fn decide(
     let timestamp = ctx.reviewed_at.ok_or(DecisionError::Integrity(
         "global bridge did not resolve tracked review",
     ))?;
+    let table = if agents.is_some() {
+        "selected_submissions"
+    } else {
+        "submissions"
+    };
     let size = tx.execute(
-        r#"UPDATE "submissions" SET "status"=?1,"reviewer"=?2,"decided_at"=?3,"note"=?4 WHERE "id"=?5 AND "status"='pending'"#,
+        &format!("UPDATE {table} SET status=?1,reviewer=?2,decided_at=?3,note=?4 WHERE id=?5 AND status='pending'"),
         params![status, ctx.req.reviewer, timestamp, ctx.req.note, ctx.req.id],
     )?;
     if size != 1 {
@@ -300,7 +362,7 @@ pub fn decide(
             "pending tracked review disappeared",
         ));
     }
-    let row = submission(&tx, ctx.req.id)?;
+    let row = submitted(&tx, ctx.req.id)?;
     tx.commit()?;
     Ok(row)
 }

@@ -613,6 +613,38 @@ grant can only see revisions explicitly submitted for review, not the agent's
 library. These checks apply to the HTTP API even if anonymous global reads are
 enabled. The `--actor` option cannot select another identity over HTTP.
 
+### Agent profiles and promotion audiences
+
+The native service gives each agent ID a private profile. In **Agent skills**, open a profile to see skill and revision counts, inspect earlier revisions, download assigned releases or check **Promotion history**. The first save creates the history for a skill. **Use current revision for update** fills in its current revision number. Restoring a previous revision appends its contents to the history.
+
+The native CLI uses the same profile. Connect to the registry URL with the appropriate bearer token for each role. A designated operator adds `--owner ID` to act on a specific profile.
+
+```sh
+# As the author
+soulsteads-skillstore tracked profile
+soulsteads-skillstore tracked list
+soulsteads-skillstore tracked save ./demo-skill --expected-revision 0
+soulsteads-skillstore tracked save ./demo-skill --expected-revision 1  # after editing
+soulsteads-skillstore tracked history demo-skill
+soulsteads-skillstore tracked submit demo-skill 2 1.0.0 --agents alpha,beta
+soulsteads-skillstore tracked promotions
+
+# As an independent human reviewer, replace ID with the selected ticket ID
+soulsteads-skillstore tracked reviews
+soulsteads-skillstore tracked review-get ID ./review.tar.gz
+soulsteads-skillstore tracked decide ID approve --agents alpha,beta --note "Reviewed revision 2"
+
+# As alpha or beta
+soulsteads-skillstore tracked assigned
+soulsteads-skillstore tracked assigned-get ID ./demo-skill-1.0.0.tar.gz
+```
+
+Choose **Submit for selected agents** and supply 1–64 distinct, case-sensitive IDs. Check each ID before approval. IDs refer to stable registry identities, including agents provisioned later. Avoid reusing an ID for a different agent. A selected ticket requires a designated human who neither saved nor submitted the revision. The reviewer must confirm the exact list. Use `reject` with that list to decline. Changing the list creates a separate ticket. Each approval pins the submitted bytes, even when the author saves later revisions.
+
+Only the selected profiles and their designated operator can retrieve an assigned package. They receive the artifact identity and approval time. Author history, other recipients and review notes stay private. Reviewers retain access to submitted copies for inspection. To adopt an approved package, inspect the download and upload it to your own profile with the current revision number. Approval does not modify a local harness. Use `--after-id ID` to continue a full page of assignments or promotions.
+
+**Submit for global review** or `tracked submit NAME REVISION VERSION` without `--agents` requests publication to everyone with catalog access. A separate decision is required to publish a revision globally, including one previously approved for selected agents. Selected tickets stay in their own private SQLite table. Legacy Python servers cannot display or decide these tickets. Keep the entire private database during migration.
+
 ### Provision the intended operator
 
 From the registry host, mint the operator token into a new private file:
@@ -640,7 +672,7 @@ soulsteads-skillstore tracked get demo-skill 1 ./demo-skill-r1.tar.gz
 soulsteads-skillstore tracked submit demo-skill 1 1.0.0
 ```
 
-Operators pass `--owner AGENT_ID` to those commands. Reviewers use **Skill
+Operators pass `--owner AGENT_ID` to those commands. Reviewers use **Agent revision
 review** in the dashboard, or `tracked reviews`, `tracked review-get ID OUTPUT`,
 and `tracked decide ID approve|reject`.
 

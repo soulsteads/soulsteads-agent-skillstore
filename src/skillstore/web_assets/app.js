@@ -773,7 +773,7 @@ async function reviewerAdministration(view, status, active, current) {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'AGENT SUBMISSION', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
           el('p', `${item.owner} · revision ${item.revision}`),
-          el('p', `Digest: ${item.digest}`, 'queue-meta'),
+          el('p', audienceLabel(item)), el('p', `Digest: ${item.digest}`, 'queue-meta'),
           button('Open agent review', () => openTrackedReview(item), 'primary'));
         return card;
       }),
@@ -885,6 +885,47 @@ async function trackedPages({ active, current, target, status, method, params = 
   return await load();
 }
 
+function audienceLabel(item) {
+  return item.agents ? `Selected agents · ${item.agents.join(', ')}` : 'Global · all agents';
+}
+
+function profileActivity(view, active, current, scope, profile) {
+  view.replaceChildren(el('h3', `Agent profile · ${profile.owner}`),
+    el('p', `${profile.skills} private skills · ${profile.revisions} saved revisions`));
+  for (const assigned of [true, false]) {
+    const details = el('details'), list = el('div'), status = el('p');
+    status.setAttribute('role', 'status');
+    details.append(el('summary', assigned ? `Approved for this agent (${profile.assigned})` : 'Promotion history'), status, list);
+    view.append(details);
+    let page = 0;
+    details.addEventListener('toggle', async () => {
+      const revision = ++page;
+      const visible = () => current() && revision === page && details.open;
+      if (!visible()) return;
+      list.replaceChildren();
+      status.textContent = 'Loading…';
+      await trackedPages({ active, current: visible, target: list, status, params: scope,
+        method: assigned ? 'tracked_assigned' : 'tracked_promotions',
+        cursor: item => ({ after_id: item.id }), label: 'Load more records',
+        empty: assigned ? 'No selected releases yet.' : 'No promotions submitted yet.',
+        render: item => {
+          const card = el('article', null, 'panel card');
+          card.append(el('h4', `${item.name} ${item.version}`), el('p', item.digest));
+          if (assigned) {
+            card.append(el('p', `Approved ${item.decided_at}. Download the package to review it before saving it to your own library.`),
+              button('Download approved package', () => downloadBundle(active, visible, 'tracked_assigned_package',
+                { ...scope, id: item.id }, `${item.name}-${item.version}.tar.gz`, status)));
+          } else {
+            card.append(el('p', audienceLabel(item)),
+              el('p', `Revision ${item.revision} · ${item.status} · ${item.decided_at || item.submitted_at}`));
+          }
+          return card;
+        },
+      });
+    });
+  }
+}
+
 async function trackedLibrary(view, status, active, current) {
   let owner = active.owner, generation = 0;
   if (active.tracked.operate) {
@@ -945,12 +986,29 @@ async function trackedLibrary(view, status, active, current) {
     el('p', 'Check Hermes archives on the agent host under the separate Skillstore backup plugin.'),
     captureHelp,
   );
-  view.append(el('p', 'These revisions are saved in the private registry library. You can submit a specific revision for independent review.'), capture, editor, recovery, list);
+  const profileView = el('section', null, 'panel');
+  profileView.hidden = true;
+  view.append(profileView, el('p', 'These revisions are saved in the private registry library. You can submit a specific revision for independent review.'), capture, editor, recovery, list);
   editor.append(save);
   const load = async () => {
     const version = ++generation;
     const owns = () => current() && version === generation;
     const staging = el('div', null, 'grid');
+    let profile;
+    try {
+      profile = await rpc(active, 'tracked_profile', scope);
+    } catch (error) {
+      // A legacy service can still use the original private library workflow.
+      if (!(error instanceof RegistryRejection && error.code === 'usage_error' && error.message.includes('unknown method'))) {
+        if (owns()) status.textContent = error.message;
+        return false;
+      }
+    }
+    if (!owns()) return false;
+    if (profile) {
+      profileActivity(profileView, active, owns, scope, profile);
+      profileView.hidden = false;
+    }
     const ok = await trackedPages({ active, current: owns, target: staging, status, method: 'tracked_list', params: scope,
       cursor: item => ({ after_name: item.name }), label: 'Load more skills', empty: 'No tracked skills yet.',
       render: item => {
@@ -978,6 +1036,7 @@ async function trackedLibrary(view, status, active, current) {
                   button('Download revision', () => downloadBundle(active, visible, 'tracked_package', spec,
                     `${r.name}-r${r.revision}.tar.gz`, status)));
                 trackedSubmit(row, active, visible, spec, r);
+                if (profile) trackedSubmit(row, active, visible, spec, r, true);
                 if (!resumedNote && head && r.revision < head.revision - 1 && r.digest === head.digest) {
                   resumedNote = true;
                   row.append(restoreGuidance(active, visible, status, scope, r, head));
@@ -1106,13 +1165,15 @@ async function trackedLibrary(view, status, active, current) {
   if (!await load() && current()) offerRefreshRetry('Library refreshed.');
 }
 
-function trackedSubmit(row, active, current, spec, saved) {
-  const label = 'Submit for global review';
+function trackedSubmit(row, active, current, spec, saved, selected = false) {
+  const label = selected ? 'Submit for selected agents' : 'Submit for global review';
   const details = el('details'), form = el('form', null, 'action tracked-submit');
   form.noValidate = true;
-  const version = field(form, 'Global version', 'text', true);
+  const version = field(form, selected ? 'Selected release version' : 'Global version', 'text', true);
+  const recipients = selected && field(form, 'Agent IDs, separated by commas', 'text', true);
+  if (selected) form.append(el('p', 'Only these agents and designated operators can retrieve the approved package. It stays out of the global catalog.'));
   const validation = el('p', null, 'field-error');
-  validation.id = `tracked-version-error-${saved.name}-${saved.revision}`;
+  validation.id = `tracked-version-error-${saved.name}-${saved.revision}-${selected}`;
   validation.setAttribute('role', 'alert');
   version.setAttribute('aria-describedby', validation.id);
   form.append(validation);
@@ -1161,8 +1222,15 @@ function trackedSubmit(row, active, current, spec, saved) {
     pendingScroll = undefined;
     const submittedVersion = version.value.trim();
     receipt.textContent = '';
+    const agents = selected && recipients.value.split(',').map(value => value.trim()).sort();
+    if (selected && (agents.length > 64 || new Set(agents).size !== agents.length ||
+        agents.some(id => !/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/.test(id)))) {
+      announce('Enter one to 64 distinct agent IDs. Empty entries are not allowed.', true);
+      recipients.focus();
+      return;
+    }
     if (!submittedVersion) {
-      invalidVersion('Enter a global version such as 1.2.0.');
+      invalidVersion(selected ? 'Enter a version such as 1.2.0.' : 'Enter a global version such as 1.2.0.');
       return;
     }
     if (!confirm.checked) {
@@ -1179,20 +1247,25 @@ function trackedSubmit(row, active, current, spec, saved) {
     confirm.checked = false;
     submit.setAttribute('aria-disabled', 'true');
     version.readOnly = true;
-    const attempted = `Revision ${spec.revision}, version ${submittedVersion}`;
+    if (selected) recipients.readOnly = true;
+    const attempted = `Revision ${spec.revision}, version ${submittedVersion}` + (selected ? ` for ${agents.join(', ')}` : '');
     const uncertain = `${attempted}: submission could not be confirmed. Ask a reviewer to check this revision and version. An exact retry uses the same ticket if it was received.`;
     announce(`${attempted}: submitting for review…`);
     pendingScroll = window.scrollY;
     try {
-      const result = await rpc(active, 'tracked_submit', { ...spec, version: submittedVersion });
+      const result = selected
+        ? await rpc(active, 'tracked_submit_selected', { ...spec, version: submittedVersion, agents })
+        : await rpc(active, 'tracked_submit', { ...spec, version: submittedVersion });
       if (!current()) return;
       if (result?.owner !== saved.owner || result.name !== spec.name || result.revision !== spec.revision
-          || result.version !== submittedVersion || result.digest !== saved.digest) {
+          || result.version !== submittedVersion || result.digest !== saved.digest
+          || (selected && JSON.stringify(result.agents) !== JSON.stringify(agents))) {
         announce(uncertain, true);
       } else if (result.status === 'pending') {
         announce(`${attempted}: pending independent review.`);
       } else if (result.status === 'reviewed') {
-        announce(`${attempted}: approved and published. Check Global catalog for current availability.`);
+        announce(selected ? `${attempted}: approved for these agents only.`
+          : `${attempted}: approved and published. Check Global catalog for current availability.`);
       } else if (result.status === 'rejected') {
         announce(`${attempted}: rejected by a reviewer.`);
       } else {
@@ -1211,6 +1284,7 @@ function trackedSubmit(row, active, current, spec, saved) {
       active.writing = false;
       submit.removeAttribute('aria-disabled');
       version.readOnly = false;
+      if (selected) recipients.readOnly = false;
       confirm.checked = false;
     }
   });
@@ -1264,7 +1338,7 @@ async function trackedReview(view, status, active, current) {
       const row = el('article', null, 'panel card'), ref = { id: item.id };
       row.append(el('h3', `${item.name} ${item.version}`),
         el('p', `${item.owner} · revision ${item.revision} · submitted by ${item.submitted_by}`),
-        el('p', `Digest: ${item.digest}`),
+        el('p', audienceLabel(item)), el('p', `Digest: ${item.digest}`),
         button('Open agent review', () => openTrackedReview(item), 'primary'),
         button('Download submitted version', () => downloadBundle(active, current, 'tracked_review_package', ref,
           `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
@@ -1416,7 +1490,8 @@ async function openTrackedReview(item) {
     status.textContent = 'Recording review decision…';
     $('close').disabled = true;
     try {
-      await rpc(active, 'tracked_decide', { ...ref, decision, note });
+      if (item.agents) await rpc(active, 'tracked_decide_selected', { ...ref, decision, note, agents: item.agents });
+      else await rpc(active, 'tracked_decide', { ...ref, decision, note });
       if (current()) {
         dialog.close();
         await navigate(section);
@@ -1442,6 +1517,10 @@ async function openTrackedReview(item) {
   try {
     const context = await rpc(active, 'tracked_review_context', ref);
     if (!current()) return;
+    if (context.submission.id !== item.id || context.package.digest !== item.digest ||
+        JSON.stringify(context.submission.agents) !== JSON.stringify(item.agents)) {
+      throw new Error('Review context changed. Refresh the queue before deciding.');
+    }
     const manifest = el('ul', null, 'manifest-list');
     for (const [path, entry] of Object.entries(context.package.manifest)) {
       manifest.append(el('li', `${path} · ${entry.mode} · ${entry.size} B · ${entry.sha256}`));
@@ -1449,7 +1528,7 @@ async function openTrackedReview(item) {
     view.append(el('p', 'Immutable package review', 'eyebrow'),
       el('p', 'The submitted digest and validation report were rechecked by the registry before this context was returned.'),
       metadata([
-        ['Owner', context.submission.owner], ['Private revision', String(context.submission.revision)],
+        ['Audience', audienceLabel(context.submission)], ['Owner', context.submission.owner], ['Private revision', String(context.submission.revision)],
         ['Submitted by', context.submission.submitted_by], ['Submitted at', context.submission.submitted_at],
         ['Digest', context.package.digest],
       ]), instructionDisclosure(active, current, 'tracked_review_instructions', { ...ref, digest: context.package.digest },
@@ -1476,7 +1555,7 @@ async function openTrackedReview(item) {
     view.append(button('Download submitted package', () => downloadBundle(active, current, 'tracked_review_package', ref,
       `${item.name}-${item.version}.tar.gz`, status), 'secondary'));
     if (context.submission.status === 'pending') {
-      action(view, 'Approve and publish globally', [['Review note', 'textarea']], ([note]) => change('approve', note), 'primary');
+      action(view, item.agents ? 'Approve for selected agents' : 'Approve and publish globally', [['Review note', 'textarea']], ([note]) => change('approve', note), 'primary');
       action(view, 'Reject submitted version', [['Review note', 'textarea']], ([note]) => change('reject', note), 'danger');
     } else {
       view.append(el('h3', `Decision: ${context.submission.status === 'reviewed' ? 'Approved' : 'Rejected'}`),

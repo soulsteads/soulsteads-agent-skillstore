@@ -12,7 +12,7 @@ use crate::{
         timestamp, versions_at,
     },
     tracked_decision::{self, DecisionError, DecisionRequest, Resolution, ReviewPolicy},
-    tracked_schema::Submission,
+    tracked_schema::{Audience, Submission},
 };
 use rustix::fs::{self, FlockOperation, Mode};
 use rustix::io::Errno;
@@ -35,6 +35,17 @@ pub fn decide(
     decision: &str,
     note: &str,
 ) -> Result<Submission, DecisionError> {
+    decide_for(path, actor, id, decision, note, None)
+}
+
+pub(crate) fn decide_for(
+    path: &Path,
+    actor: &Actor,
+    id: &str,
+    decision: &str,
+    note: &str,
+    agents: Option<&Audience>,
+) -> Result<Submission, DecisionError> {
     if !actor.authenticated || actor.kind != "human" {
         return Err(DecisionError::Permission(
             "a designated human reviewer is required",
@@ -49,7 +60,7 @@ pub fn decide(
         ));
     }
     let current_time = timestamp();
-    tracked_decision::decide(
+    tracked_decision::decide_for(
         path,
         DecisionRequest {
             id,
@@ -59,6 +70,7 @@ pub fn decide(
             reviewer_kind: &actor.kind,
             now: &current_time,
         },
+        agents,
         || {
             // Read one bounded atomic config snapshot. The same check is run
             // again by resolve after the global lock has been acquired.
@@ -92,6 +104,9 @@ pub fn decide(
                 "global registry transaction pending",
             )
             .map_err(global)?;
+            if agents.is_some() {
+                return context.resolve_selected();
+            }
             let row = context.submission().clone();
             let previous = match versions_at(&root, &row.name, false).map_err(global)? {
                 Some(parent) => match open_dir(&parent, &row.version) {

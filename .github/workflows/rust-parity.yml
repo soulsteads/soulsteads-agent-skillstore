@@ -11,6 +11,7 @@ on:
       - 'tests/conftest.py'
       - 'tests/test_browser_ui.py'
       - 'tests/test_management_browser.py'
+      - 'tests/test_native_profiles.py'
       - 'tests/test_git_remote.py'
       - 'scripts/qualify_release.py'
       - 'rust/tests/qualify_system_manifest.sh'
@@ -26,6 +27,7 @@ on:
       - 'tests/conftest.py'
       - 'tests/test_browser_ui.py'
       - 'tests/test_management_browser.py'
+      - 'tests/test_native_profiles.py'
       - 'tests/test_git_remote.py'
       - 'scripts/qualify_release.py'
       - 'rust/tests/qualify_system_manifest.sh'
@@ -153,7 +155,7 @@ jobs:
           export TMPDIR
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/release/skillstore-rust"
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_desktop_app.py
-          PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_browser_ui.py tests/test_management_browser.py
+          PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_browser_ui.py tests/test_management_browser.py tests/test_native_profiles.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py
       - name: Qualify the Linux Debian package and native container candidate
         if: runner.os == 'Linux'
