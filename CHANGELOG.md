@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.0
+
+First native stable Skillstore release candidate, after the published Python
+[v0.3.0](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/v0.3.0)
+and separate [Rust preview](https://github.com/soulsteads/soulsteads-agent-skillstore/releases/tag/rust-v0.2.0-beta.1).
+
+- Package the native CLI with both `soulsteads-skillstore` and `skillstore` commands for Linux and macOS. The default source build and containers already use Rust; the historic Python package and explicit preview release remain separate.
+- Cover local and remote catalog reads, reviewed Git and directory submissions, proposal decisions, managed installs, rollback and private history in the native CLI. Rehearse Python-to-Rust-to-Python compatibility on a separate backup before switching a real registry.
+- Serve the shared browser catalog and both native MCP transports, including scoped browser sessions and token revocation. Browser sessions require sign-in again after a restart.
+- Support explicit native user-service setup and shared configuration paths, with the Linux desktop launcher and manual macOS service guidance distinguished from the default CLI-only install.
+- Use verified shared Platform assets, strict package checks and cached root builds. The native release must qualify the four supported host architectures, package aliases, private setup and checksum manifest before publication.
+- The single root installer follows the latest published stable release and supports exact numeric versions or verified official source builds. It validates the complete native stable manifest, preserves the immutable generated release installers, and keeps the historical Python v0.3.0 compatibility channel and opt-in Rust preview separate. No default install starts a registry or service.
+
 ## 0.3.0
 
 - Publish verified Python wheel, source distribution, platform install archives,
