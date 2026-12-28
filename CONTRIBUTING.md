@@ -22,6 +22,17 @@ For a bug report, include the version or commit, the steps to reproduce, and wha
 
 ## Check your change locally
 
+Build from the repository root with Python 3.11+ and [uv](https://docs.astral.sh/uv/), or with Cargo for the separate Rust preview:
+
+```sh
+./build.sh
+./build.sh --install-dir ./local-bin
+./build.sh --channel rust
+./build.sh --channel rust --install-dir ./preview-bin
+```
+
+The default builds the stable Python wheel and source distribution in `dist/`. uv retains its dependency cache; each invocation rebuilds the package artifacts. The explicitly selected Rust preview requires a repository checkout containing `rust/`, uses the locked Cargo release build and retains Cargo's target directory and dependency cache. The Python source distribution builds only the stable channel. An explicit installation creates a private Python environment and `soulsteads-skillstore` launcher, or installs the distinct `soulsteads-skillstore-rust` executable. The launcher is directly in the requested directory. Existing different installations are refused; no registry is created, no service starts, and no global Python packages are changed. `--help` lists options. Use `PYTHON` or `UV_CACHE_DIR` to select an existing interpreter or persistent uv cache.
+
 For Python changes, use Python 3.11 or later in a virtual environment. Run the commands for the implementation you touched:
 
 ```sh
