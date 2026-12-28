@@ -1,4 +1,4 @@
-//! Building blocks for the Rust port. This crate does not replace the Python CLI.
+//! Native Skillstore registry, transports, private libraries and managed installs.
 #![forbid(unsafe_code)]
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

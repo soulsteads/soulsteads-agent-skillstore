@@ -81,6 +81,41 @@ fn open_directory(parts: &[&str]) -> io::Result<(File, Vec<Identity>)> {
     Ok((fd, chain))
 }
 
+/// Read bounded operator configuration twice, comparing both path bindings and bytes.
+/// Callers must never include the content or the path in an error.
+pub(crate) fn private_config(path: &str, limit: u64) -> io::Result<Vec<u8>> {
+    let components = parts(path, true)?;
+    let (name, parents) = components
+        .split_last()
+        .ok_or_else(|| invalid("missing file"))?;
+    let snapshot = || {
+        let (dir, chain) = open_directory(parents)?;
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let file = File::from(openat(&dir, *name, flags, Mode::empty())?);
+        let info = fstat(&file)?;
+        if !FileType::from_raw_mode(info.st_mode).is_file()
+            || info.st_uid != rustix::process::geteuid().as_raw()
+            || info.st_nlink != 1
+            || info.st_mode & 0o077 != 0
+            || info.st_size as u64 > limit
+        {
+            return Err(invalid("unsafe configuration file"));
+        }
+        let mut data = Vec::new();
+        (&file).take(limit + 1).read_to_end(&mut data)?;
+        let record = full(&info);
+        if data.len() as u64 != info.st_size as u64 || record != full(&fstat(&file)?) {
+            return Err(invalid("file changed"));
+        }
+        Ok((chain, record, data))
+    };
+    let first = snapshot()?;
+    if first != snapshot()? {
+        return Err(invalid("file changed"));
+    }
+    Ok(first.2)
+}
+
 pub struct ContributionSource {
     root: String,
     chain: Vec<Identity>,

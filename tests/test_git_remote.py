@@ -226,8 +226,6 @@ def test_remote_rejects_bad_trust_redirects_and_missing_refs_without_submission(
 
 
 def test_named_git_remotes_select_two_actual_repositories(sources, git_remote, tmp_path, monkeypatch):
-    if os.environ.get('SKILLSTORE_TEST_NATIVE'):
-        pytest.skip('named source configuration is tested on the stable Python CLI')
     checkout, store = sources
     first_url, remote, requests = git_remote
     first_commit = run_git(remote, 'rev-parse', 'HEAD')
@@ -278,7 +276,8 @@ def test_named_git_remotes_select_two_actual_repositories(sources, git_remote, t
 def test_named_git_source_configuration_rejects_unsafe_file_and_malformed_values(tmp_path, monkeypatch):
     config = tmp_path.resolve() / 'git-sources.toml'
     monkeypatch.setenv('SKILLSTORE_GIT_SOURCES_FILE', str(config))
-    cli = [sys.executable, '-B', '-m', 'skillstore', 'git-sources']
+    candidate = os.environ.get('SKILLSTORE_TEST_NATIVE')
+    cli = [candidate, 'git-sources'] if candidate else [sys.executable, '-B', '-m', 'skillstore', 'git-sources']
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / 'src'))
     valid = '[sources.docs]\nurl = "https://git.example.test/team/docs.git"\n'
 

@@ -1,13 +1,14 @@
 # Only build inputs; Git history and operator state are not sent to the builder.
 **
-!pyproject.toml
-!README.md
 !LICENSE
 !NOTICE
-!src/**
-!skills/**
-!plugins/**
-!integrations/openclaw/**
+!rust/
+rust/*
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/src/
+!rust/src/**
+!src/skillstore/web_assets/**
 
 # Keep local credentials and Python artifacts out even under source directories.
 **/.env

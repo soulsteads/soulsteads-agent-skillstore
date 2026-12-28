@@ -1,5 +1,4 @@
-//! Native candidate CLI. Python keeps the released command names until all
-//! command families meet the parity gate.
+//! Native Skillstore CLI for local registries and authenticated services.
 
 use serde_json::{json, Value};
 use skillstore_port::{
@@ -17,17 +16,17 @@ mod product_app;
 #[path = "../platform_service/user_service.rs"]
 mod user_service;
 
-const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets)
+const HELP: &str = "Skillstore (native Rust CLI, catalog and managed targets)
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
-Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
+Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, propose, proposals, proposal-diff, decide
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
-Registry access: serve, token, revoke, mcp, tracked.
+Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
   Optional loopback settings: serve --web-settings FILE [--private-read].
-Operations: app, service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
+Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
 Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
-The Rust candidate does not replace the released Python CLI.";
+The published Python CLI remains available for older installations.";
 
 const APP_HELP: &str = "Open the installed Linux Skillstore desktop app.
 Usage: skillstore-rust app [--port PORT]
@@ -872,6 +871,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 .map_err(Failure::io)?;
             Ok(None)
         }
+        "git-sources" => {
+            Options::parse(args, &[], &[])?.arity(0, 0)?;
+            Ok(Some(json!(skillstore_port::git_source::named_sources()
+                .map_err(|e| Failure::usage(e.message))?)))
+        }
         "submit-git" | "git-status" => {
             use skillstore_port::git_source;
             let opts = Options::parse(
@@ -879,6 +883,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 &[
                     "repo",
                     "git-remote",
+                    "git-source",
                     "revision",
                     "source",
                     "version",
@@ -890,7 +895,33 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 if cmd == "submit-git" { 2 } else { 1 },
                 if cmd == "submit-git" { 2 } else { 1 },
             )?;
-            let (repo, remote) = if opts.get("repo").is_some() || opts.get("git-remote").is_some() {
+            if ["git-source", "repo", "git-remote"]
+                .iter()
+                .filter(|key| opts.get(key).is_some())
+                .count()
+                > 1
+            {
+                return Err(Failure::syntax(
+                    "choose one of --repo, --git-remote or --git-source",
+                ));
+            }
+            let named = opts
+                .get("git-source")
+                .map(|name| {
+                    git_source::named_sources()
+                        .map_err(|e| Failure::usage(e.message))?
+                        .into_iter()
+                        .find(|source| source.name == name)
+                        .ok_or_else(|| {
+                            Failure::usage(
+                                "unknown Git source; use git-sources to list configured names",
+                            )
+                        })
+                })
+                .transpose()?;
+            let (repo, remote) = if let Some(source) = &named {
+                (None, Some(source.url.clone()))
+            } else if opts.get("repo").is_some() || opts.get("git-remote").is_some() {
                 (
                     opts.get("repo").map(str::to_owned),
                     opts.get("git-remote").map(str::to_owned),
@@ -906,7 +937,10 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 )
             };
             let repo = repo.as_deref().map(std::path::Path::new);
-            let revision = opts.get("revision").unwrap_or("HEAD");
+            let revision = opts
+                .get("revision")
+                .or_else(|| named.as_ref().map(|source| source.revision.as_str()))
+                .unwrap_or("HEAD");
             let version = if cmd == "submit-git" {
                 &opts.positionals[1]
             } else {

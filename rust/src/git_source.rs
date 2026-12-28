@@ -82,6 +82,66 @@ pub fn https_source(uri: &str) -> Result<&str, GitSourceError> {
     Ok(uri)
 }
 
+/// A read-only remote selected from the operator's private configuration.
+#[derive(serde::Serialize)]
+pub struct NamedSource {
+    pub name: String,
+    pub url: String,
+    pub revision: String,
+}
+
+pub fn named_sources() -> Result<Vec<NamedSource>, GitSourceError> {
+    let path = env::var("SKILLSTORE_GIT_SOURCES_FILE").ok().filter(|s| !s.is_empty())
+        .ok_or_else(|| GitSourceError::usage("set SKILLSTORE_GIT_SOURCES_FILE to the absolute path to your Git source configuration"))?;
+    let data = crate::contribution::private_config(&path, 16 * 1024)
+        .map_err(|_| GitSourceError::usage("cannot safely read the Git source configuration; use an absolute, owner-only regular file"))?;
+    let invalid = || GitSourceError::usage("Git source configuration must be valid UTF-8 TOML");
+    let config: toml::Table = toml::from_str(std::str::from_utf8(&data).map_err(|_| invalid())?)
+        .map_err(|_| invalid())?;
+    let rows = config.get("sources").and_then(toml::Value::as_table)
+        .filter(|rows| config.len() == 1 && rows.len() <= 32)
+        .ok_or_else(|| GitSourceError::usage("Git source configuration must contain one sources table with at most 32 named sources"))?;
+    let mut sources = Vec::new();
+    for (name, value) in rows {
+        if name.len() > 32
+            || !name.starts_with(|c: char| c.is_ascii_lowercase())
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err(GitSourceError::usage("Git source names must start with a lowercase letter and contain only lowercase letters, digits or hyphens"));
+        }
+        let invalid =
+            || GitSourceError::usage("a Git source requires a URL and optionally a revision");
+        let entry = value
+            .as_table()
+            .filter(|t| t.keys().all(|k| matches!(k.as_str(), "url" | "revision")))
+            .ok_or_else(invalid)?;
+        let url = https_source(
+            entry
+                .get("url")
+                .and_then(toml::Value::as_str)
+                .ok_or_else(invalid)?,
+        )?;
+        let revision = match entry.get("revision") {
+            None => "HEAD",
+            Some(value) => value.as_str().ok_or_else(invalid)?,
+        };
+        if !valid_revision(revision) || revision.starts_with("refs/remotes/") {
+            return Err(GitSourceError::usage(
+                "select HEAD, a full commit ID, or a branch or tag on the Git server",
+            ));
+        }
+        sources.push(NamedSource {
+            name: name.clone(),
+            url: url.to_owned(),
+            revision: revision.to_owned(),
+        });
+    }
+    sources.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(sources)
+}
+
 fn is_oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value

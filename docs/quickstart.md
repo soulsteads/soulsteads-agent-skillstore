@@ -11,6 +11,25 @@ Use this guide to submit, review and adopt a skill without installing a model or
 | [Try the review workflow](#quickstart) | A reviewed version you can inspect or download. |
 | [Connect a harness](#use-with-a-harness) | Adopt reviewed skills into a specific native target. |
 
+## Install from source
+
+On Linux or macOS, start in a trusted checkout with a Rust toolchain, a C compiler and Python 3 for the optional file-copy helper. The CLI, web server, service and MCP transports run natively. Git imports also require Git.
+
+```bash
+(umask 077; ./build.sh --install-dir "$HOME/.soulsteads/bin")
+export PATH="$HOME/.soulsteads/bin:$PATH"
+soulsteads-skillstore --version
+soulsteads-skillstore init "$HOME/.soulsteads/skillstore/registry" --reviewer local-reviewer
+```
+
+The helper refuses to replace another executable. For a separate evaluation, choose a different bin directory and a new registry. Use `--channel stable` to rebuild the legacy Python package, or `--channel rust` for the parallel `soulsteads-skillstore-rust` command name.
+
+### Move a Python registry
+
+Stop the old listener and all writers. Back up the entire private registry, including the token files and `agent-library`, before opening it with a new version. Test `soulsteads-skillstore --store /path/to/copy verify`, inspect existing revisions and compare the installed target's status against a copy first. Keep the old launcher and service definition available. Switch the listener only after verification. Reuse the same registry root and web settings. Browser users sign in again after restart.
+
+To return to the earlier version, stop the native listener, preserve newer state separately and point the old launcher at the untouched backup. Do not run two services against the same registry. See [native qualification and cutover](../rust/README.md#rehearse-a-bounded-registry-cutover).
+
 ## Install the stable release
 
 On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.

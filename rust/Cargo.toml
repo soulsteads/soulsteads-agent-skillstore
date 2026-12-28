@@ -4,7 +4,7 @@ version = "0.2.0-beta.1"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Side-by-side Rust port of Soulsteads Agent Skillstore"
+description = "Native Soulsteads Agent Skillstore registry and CLI"
 
 [dependencies]
 flate2 = "1"
@@ -23,6 +23,7 @@ http-body-util = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
 tar = { version = "0.4", default-features = false }
 rustix = { version = "1", features = ["fs"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 getrandom = "0.3"

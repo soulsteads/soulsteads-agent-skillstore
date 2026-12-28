@@ -723,7 +723,7 @@ overrides the environment selection.
 
 ### Save several named HTTPS repositories
 
-The Python CLI can read a local TOML file with one entry per repository.
+The native and Python CLIs can read a local TOML file with one entry per repository.
 Each entry names a credential-free HTTPS URL and optionally the default ref
 or full commit ID. Omit `revision` to use that repository's `HEAD`.
 

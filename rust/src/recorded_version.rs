@@ -46,6 +46,21 @@ pub(crate) fn decimal(c: char) -> Option<char> {
     }
 }
 
+// Python 3.14 and 3.15 can also write historical version records with
+// Unicode 16 and 17 digits. Keep this compatibility extension local to
+// recorded keys, outside frontmatter validation and strict version parsing.
+fn recorded_decimal(c: char) -> Option<char> {
+    const NEW_ZEROS: &[u32] = &[
+        0x10D40, 0x116D0, 0x116DA, 0x11BF0, 0x11DE0, 0x16130, 0x16D70, 0x1CCF0, 0x1E5F1,
+    ];
+    decimal(c).or_else(|| {
+        NEW_ZEROS.iter().find_map(|&zero| {
+            let value = u32::from(c).checked_sub(zero)?;
+            char::from_digit(value, 10)
+        })
+    })
+}
+
 fn component(output: &mut String, raw: &str) -> Result<(), VersionError> {
     // The first digit and lone zero in Python's legacy regex are ASCII.
     if raw == "0" {
@@ -58,7 +73,7 @@ fn component(output: &mut String, raw: &str) -> Result<(), VersionError> {
     };
     output.push(first);
     for c in chars {
-        output.push(decimal(c).ok_or(VersionError::Syntax)?);
+        output.push(recorded_decimal(c).ok_or(VersionError::Syntax)?);
     }
     Ok(())
 }
@@ -102,6 +117,7 @@ mod tests {
     fn exact_legacy_surface_does_not_change_strict_admission() {
         for (input, canonical) in [
             ("1.2.3\n", "1.2.3"),
+            ("1\u{10d49}.2\u{11de1}.3", "19.21.3"),
             ("1\u{0662}.1\u{ff13}.9\u{1d7cf}-rc.2\n", "12.13.91-rc.2"),
             ("1\u{0660}4.2.3-007a", "104.2.3-007a"),
         ] {

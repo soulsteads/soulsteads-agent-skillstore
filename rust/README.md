@@ -1,9 +1,6 @@
-# Skillstore Rust candidate
+# Native Skillstore
 
-Python remains the supported implementation. The native candidate is built
-and tested alongside it and does not replace the existing command or service.
-
-Choose this candidate only to evaluate native compatibility in a separate registry. For the supported Python installation, use the [stable quickstart](../docs/quickstart.md); see [release channels](../docs/release-channels.md) for exact public preview assets.
+The [default source build](../docs/quickstart.md#install-from-source) and container run Rust. Existing [release channels](../docs/release-channels.md) stay pinned to their published artifacts. Use the stable Python installer to reproduce a legacy installation. For upgrades, rehearse migration on a private backup first.
 
 ## Try it locally
 
@@ -212,7 +209,7 @@ cases.
 - The Rust candidate's help text is not a byte-for-byte copy of Python's. Error
   codes and JSON details remain the contract for scripts.
 
-This remains a side-by-side source candidate.
+The optional Hermes Python and OpenClaw JavaScript plugins still run inside their host applications. The Rust service, CLI, revision history and backup reconciler run independently.
 
 ### Installing the GitHub preview
 

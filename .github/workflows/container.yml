@@ -36,3 +36,6 @@ jobs:
         run: "$ENGINE build --tag $IMAGE ."
       - name: Check installed image
         run: sh scripts/smoke-container.sh "$ENGINE" "$IMAGE"
+      - name: Check native private listener
+        if: matrix.engine == 'docker'
+        run: bash rust/tests/qualify_container.sh "$ENGINE" "$IMAGE"

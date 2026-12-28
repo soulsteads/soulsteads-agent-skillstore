@@ -963,6 +963,7 @@ def native_reopen_and_migration(driver: Path) -> None:
         root = base / "new" / "parents" / "registry"
         empty = base / "existing"
         empty.mkdir(mode=0o750)
+        empty.chmod(0o750)  # Preserve this exact fixture mode under a private umask.
         initial_inode = empty.stat().st_ino
         for location in (empty, root):
             info = json.loads(call(native, "init", str(location), "--reviewer", "reviewer"))

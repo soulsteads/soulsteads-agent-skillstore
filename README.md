@@ -33,6 +33,8 @@ The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for bro
 
 ## Quickstart
 
+The [source build](docs/quickstart.md#install-from-source) and [container](docs/containers.md) now run the Rust CLI and service. The stable installer below keeps using the last published Python build.
+
 **Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need Python 3.11+, `curl`, and `uv`.
 
 ```bash

@@ -2,7 +2,8 @@
 
 **[Agent Skillstore](../README.md)**  /  [All guides](guide.md)
 
-Build a Linux image from this repository with Docker or Podman. Run these
+Build the native Rust service from this repository with Docker or Podman.
+The final image runs without a Python interpreter. Run these
 commands from the root of a Git checkout that contains `Dockerfile`. You need
 a running container engine and network access for the public build dependencies.
 No registry account or host language toolchain is required; the build pulls
