@@ -1,8 +1,8 @@
-//! Linux-only target layout and locking for the experimental Rust installer.
+//! Target layout and locking for the managed installer.
 //!
 //! This layer never reads or updates installed skill trees, receipts or
-//! deployment transactions. Legacy embedded state is identified and refused;
-//! pending transactions must be handled by the authoritative implementation.
+//! deployment transactions. Embedded state is reserved for explicit recovery
+//! before migration. Ordinary operations require the private external sibling.
 
 use rustix::{
     fd::OwnedFd,
@@ -41,7 +41,7 @@ impl fmt::Display for LayoutError {
             Self::InvalidTarget => f.write_str("invalid target: root, '..', and Skillstore state paths are reserved"),
             Self::UnsafeParent => f.write_str("creating Skillstore state requires an existing caller-owned parent not writable by other users"),
             Self::MissingTarget => f.write_str("skills target is missing while installation state exists"),
-            Self::LegacyState => f.write_str("this Rust installer requires external state; use Python migrate-state first"),
+            Self::LegacyState => f.write_str("this installer requires external state; run migrate-state first"),
             Self::BothStates => f.write_str("both legacy and external Skillstore state exist; inspect before proceeding"),
             Self::PrivateStateRequired => f.write_str("Skillstore state directory must be owned by the caller with mode 0700"),
             Self::InvalidPath(path) => write!(f, "installation paths cannot contain symlinks or non-directories: {}", path.display()),
@@ -49,7 +49,7 @@ impl fmt::Display for LayoutError {
             Self::Busy => f.write_str("installation is busy; retry after the writer finishes"),
             Self::Moved => f.write_str("Skillstore target, state, or lock moved while opening it; retry"),
             Self::CrossFilesystem => f.write_str("skills and Skillstore state must be on the same filesystem"),
-            Self::PendingTransaction => f.write_str("pending installation transaction; use Python status to recover it"),
+            Self::PendingTransaction => f.write_str("pending installation transaction; run status with explicit --target to recover it"),
             Self::Io(step, error) => write!(f, "{step}: {error}"),
         }
     }
@@ -205,8 +205,9 @@ impl ParentChain {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct InstallationLayout {
+    legacy_recovery: bool,
     target_path: PathBuf,
     metadata_path: PathBuf,
     legacy_path: PathBuf,
@@ -216,7 +217,15 @@ impl InstallationLayout {
     /// Resolve a target without modifying the filesystem. A missing parent
     /// means the layout is absent; an unsafe existing path is rejected.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
-        let path = path.as_ref();
+        Self::resolve(path.as_ref(), false)
+    }
+
+    /// Only explicit status and session-end may unblock a pending migration.
+    pub(crate) fn for_explicit_recovery(path: impl AsRef<Path>) -> Result<Self, LayoutError> {
+        Self::resolve(path.as_ref(), true)
+    }
+
+    fn resolve(path: &Path, allow_legacy: bool) -> Result<Self, LayoutError> {
         if path.as_os_str().is_empty() {
             return Err(LayoutError::InvalidTarget);
         }
@@ -244,14 +253,23 @@ impl InstallationLayout {
         let target_name = normalized.file_name().ok_or(LayoutError::InvalidTarget)?;
         let mut metadata_name = OsString::from(".skillstore-");
         metadata_name.push(target_name);
-        let layout = Self {
+        let mut layout = Self {
+            legacy_recovery: false,
             metadata_path: normalized.with_file_name(metadata_name),
             legacy_path: normalized.join(".skillstore"),
             target_path: normalized,
         };
         let parent = ParentChain::open(layout.parent_path())?;
         if parent.path == layout.parent_path() {
-            layout.scan(&parent.fd)?;
+            match layout.scan(&parent.fd) {
+                Err(LayoutError::LegacyState) if allow_legacy => {
+                    layout.legacy_recovery = true;
+                    layout.scan(&parent.fd)?;
+                }
+                result => {
+                    result?;
+                }
+            }
         }
         Ok(layout)
     }
@@ -295,15 +313,26 @@ impl InstallationLayout {
                 return Err(LayoutError::PrivateStateRequired);
             }
         }
-        if legacy.is_some() {
+        // Keep the path bound through every lock recheck, even if migration
+        // renames the same state and lock inodes into the external location.
+        let metadata = if self.legacy_recovery {
+            if legacy.is_none() {
+                return Err(LayoutError::Moved);
+            }
+            require_owned_parent(parent)?;
+            require_owned_parent(target.as_ref().ok_or(LayoutError::Moved)?)?;
+            legacy
+        } else if legacy.is_some() {
             return Err(LayoutError::LegacyState);
-        }
-        if let (Some(target), Some(external)) = (&target, &external) {
-            if descriptor_id(target)?.dev != descriptor_id(external)?.dev {
+        } else {
+            external
+        };
+        if let (Some(target), Some(state)) = (&target, &metadata) {
+            if descriptor_id(target)?.dev != descriptor_id(state)?.dev {
                 return Err(LayoutError::CrossFilesystem);
             }
         }
-        Ok((target, external))
+        Ok((target, metadata))
     }
 
     /// Open the private sibling and retain an exclusive nonblocking lock.
@@ -378,11 +407,7 @@ impl InstallationLayout {
             Err(error) => return Err(io_step("take exclusive Skillstore lock")(error)),
         };
         let guard = LockedLayout {
-            layout: Self {
-                target_path: self.target_path.clone(),
-                metadata_path: self.metadata_path.clone(),
-                legacy_path: self.legacy_path.clone(),
-            },
+            layout: self.clone(),
             parent,
             target,
             metadata,
@@ -579,6 +604,28 @@ mod tests {
             Err(LayoutError::InvalidPath(_))
         ));
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn explicit_recovery_rejects_split_and_moved_legacy_state() {
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("skills");
+        fs::create_dir(&target).unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
+        let legacy = target.join(".skillstore");
+        fs::create_dir(&legacy).unwrap();
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = legacy.join("lock");
+        fs::write(&lock, "").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+        let layout = InstallationLayout::for_explicit_recovery(&target).unwrap();
+        let guard = layout.lock_for_recovery(false).unwrap().unwrap();
+        assert!(matches!(layout.lock(false), Err(LayoutError::Busy)));
+        fs::create_dir(layout.metadata_path()).unwrap();
+        assert!(matches!(guard.recheck(), Err(LayoutError::BothStates)));
+        fs::remove_dir(layout.metadata_path()).unwrap();
+        fs::rename(&legacy, layout.metadata_path()).unwrap();
+        assert!(matches!(guard.recheck(), Err(LayoutError::Moved)));
     }
 
     #[test]

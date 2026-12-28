@@ -1,6 +1,6 @@
 //! Linux managed installation and offline rollback over Python-format receipts
 //! and replacement journals. No harness configuration is edited or executed.
-//! Legacy layout migration and unsupported transactions are left for Python.
+//! Explicit recovery of embedded state is limited to status and session-end.
 
 use crate::{
     audit_log::strict_json,
@@ -676,7 +676,23 @@ pub fn uninstall(target: impl AsRef<Path>, name: &str) -> Result<Value, ManagedE
 }
 
 pub fn status(target: impl AsRef<Path>, recover_pending: bool) -> Result<Value, ManagedError> {
-    let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
+    status_in(
+        InstallationLayout::open(target).map_err(ManagedError::Layout)?,
+        recover_pending,
+    )
+}
+
+pub fn status_explicit(
+    target: impl AsRef<Path>,
+    recover_pending: bool,
+) -> Result<Value, ManagedError> {
+    status_in(
+        InstallationLayout::for_explicit_recovery(target).map_err(ManagedError::Layout)?,
+        recover_pending,
+    )
+}
+
+fn status_in(layout: InstallationLayout, recover_pending: bool) -> Result<Value, ManagedError> {
     let pending = if recover_pending {
         layout.lock_for_recovery(false)
     } else {
@@ -750,7 +766,20 @@ pub fn session_begin(target: impl AsRef<Path>, label: &str) -> Result<Value, Man
 }
 
 pub fn session_end(target: impl AsRef<Path>, token: &str) -> Result<Value, ManagedError> {
-    let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
+    session_end_in(
+        InstallationLayout::open(target).map_err(ManagedError::Layout)?,
+        token,
+    )
+}
+
+pub fn session_end_explicit(target: impl AsRef<Path>, token: &str) -> Result<Value, ManagedError> {
+    session_end_in(
+        InstallationLayout::for_explicit_recovery(target).map_err(ManagedError::Layout)?,
+        token,
+    )
+}
+
+fn session_end_in(layout: InstallationLayout, token: &str) -> Result<Value, ManagedError> {
     let Some(guard) = layout
         .lock_for_recovery(false)
         .map_err(ManagedError::Layout)?

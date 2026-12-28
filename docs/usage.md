@@ -1103,12 +1103,14 @@ protection against an administrator replacing the whole store.
 
 Stop the harness and all Skillstore clients (including long-running MCP
 servers). Back up the target first. Inspect with explicit `status --target DIR`
-to finish any pending transaction, then end old session registrations only
-after their consumers stop. Run `soulsteads-skillstore migrate-state --target DIR`, then
+to finish any pending transaction. After each consumer stops, run
+`session-end SESSION_ID --target DIR` for its old registration.
+Run `soulsteads-skillstore migrate-state --target DIR`, then
 check `status` again. The command moves state and its lock as one directory on
 the same filesystem; it leaves the installed skills and retained receipt bytes
 unchanged. If it reports an I/O failure, inspect and retry the same command;
 do not move or merge state by hand. Both placements being present is a conflict.
-Do not use an older Skillstore executable to access external state. New named
-targets refuse legacy state until migration (the existing Codex project target
-also accepts legacy state for compatibility).
+Do not use an older Skillstore executable to access external state. The native
+CLI requires migration before named target operations. Only explicit `status`
+and `session-end` can access embedded state for recovery. The older Python
+CLI also accepts legacy state for the Codex project target.

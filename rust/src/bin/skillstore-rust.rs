@@ -828,6 +828,10 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             opts.get("version"),
             opts.get("no-recover").is_none(),
         )?),
+        "status" if opts.get("target").is_some() => Ok(managed_install::status_explicit(
+            target()?,
+            opts.get("no-recover").is_none(),
+        )?),
         "status" => Ok(managed_install::status(
             target()?,
             opts.get("no-recover").is_none(),
@@ -840,6 +844,9 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         )?),
         "uninstall" => Ok(managed_install::uninstall(target()?, &p[0])?),
         "session-begin" => Ok(managed_install::session_begin(target()?, &p[0])?),
+        "session-end" if opts.get("target").is_some() => {
+            Ok(managed_install::session_end_explicit(target()?, &p[0])?)
+        }
         "session-end" => Ok(managed_install::session_end(target()?, &p[0])?),
         "migrate-state" => {
             use migrate_state::MigrationError as E;

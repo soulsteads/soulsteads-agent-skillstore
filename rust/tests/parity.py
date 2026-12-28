@@ -1041,6 +1041,61 @@ def native_reopen_and_migration(driver: Path) -> None:
         assert package.read_tree(target / "demo") == files
 
 
+def legacy_target_recovery(driver: Path) -> None:
+    native = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-legacy-recovery-") as temp:
+        base = Path(temp)
+        store = LocalStore.init(base / "registry", ["reviewer"])
+        for version in ("1.0.0", "2.0.0"):
+            tree = {"SKILL.md": (f"---\nname: demo\ndescription: Recovery fixture.\n---\n{version}\n".encode(), False)}
+            store.submit(package.pack(tree), version, make_actor("author"))
+            store.review("demo", version, "approve", make_actor("reviewer"), "Reviewed")
+        root = base / "profile"
+        target = root / "skills"
+        target.mkdir(parents=True, mode=0o700)
+        root.chmod(0o700)
+        install = Installation(target)
+        install.legacy.mkdir(mode=0o700)
+        first = install.install(store, "demo", "1.0.0")
+        inode = (install.legacy / "lock").stat().st_ino
+        with patch("skillstore.install.os.rename", side_effect=OSError("fixture interruption")):
+            try:
+                install.install(store, "demo", "2.0.0")
+            except OSError as exc:
+                assert "fixture interruption" in str(exc)
+            else:
+                raise AssertionError("upgrade was not interrupted")
+
+        def refused(*args: str) -> None:
+            result = subprocess.run([str(native), *args], capture_output=True, timeout=10)
+            assert result.returncode and not result.stdout
+
+        explicit = ("--target", str(target))
+        named = ("--harness", "hermes", "--scope", "profile", "--root", str(root))
+        assert json.loads(call(native, "target", *named))["target"] == str(target)
+        journal = install.legacy / "transaction.json"
+        before = journal.read_bytes()
+        refused("migrate-state", *explicit)
+        refused("status", "--no-recover", *explicit)
+        refused("status", *named)
+        refused("session-begin", "new", *explicit)
+        assert journal.read_bytes() == before and not install.external.exists()
+        repaired = json.loads(call(native, "status", *explicit))
+        assert not journal.exists() and repaired == install.status()
+        assert repaired["installed"][0]["version"] == "2.0.0"
+
+        token = install.session_begin("stopped consumer")["session"]
+        refused("migrate-state", *explicit)
+        refused("session-end", token, *named)
+        refused("session-end", "unknown", *explicit)
+        assert token in json.loads(call(native, "status", "--no-recover", *explicit))["sessions"]
+        assert json.loads(call(native, "session-end", token, *explicit)) == {"ended": token}
+        assert not install.external.exists()
+        call(native, "migrate-state", *explicit)
+        assert not install.legacy.exists() and (install.external / "lock").stat().st_ino == inode
+        assert json.loads(call(native, "rollback", "demo", "1.0.0", *named))["digest"] == first["digest"]
+
+
 def managed_install_parity(driver: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-managed-target-") as temp:
         base = Path(temp)
@@ -1897,6 +1952,8 @@ def main() -> None:
             print("PASS: common CLI usage and missing-package/skill diagnostics match Python")
             native_reopen_and_migration(driver)
             print("PASS: CLI replays authentic interrupted journals, adopts safe roots, and migrates legacy targets")
+            legacy_target_recovery(driver)
+            print("PASS: explicit recovery unblocks interrupted legacy upgrades and old session registrations")
         managed_install_parity(driver)
         print("PASS: Rust and Python share managed installs and can roll back each other’s updates offline")
         rust_review_workflow(driver)
