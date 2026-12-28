@@ -5,6 +5,14 @@ umask 077
 die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
 
+# Populated only in the installer generated from a qualified native asset set.
+# Empty pins keep the published v0.3.0 installation path intact.
+native_version=''
+native_linux_amd64=''
+native_linux_arm64=''
+native_macos_arm64=''
+native_macos_x86_64=''
+
 run_demo() {
   local cli=$1 work=$2 mode=$3 registry="$2/registry" token_file
   printf 'Private demo directory: %s\n' "$work"
@@ -57,7 +65,8 @@ Usage: bash install.sh [--demo | --installed | {--service | --prepare-service} [
 
 Install the stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
 without cloning or building. No registry is created and no service is started by default.
-Requires Python 3.11+, curl, uv, and network access.
+Requires curl and network access. The legacy Python release also requires
+Python 3.11+ and uv. Native archives require tar and shasum.
 
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
@@ -65,7 +74,7 @@ Requires Python 3.11+, curl, uv, and network access.
 On Linux with systemd user services:
   --service          Set up a private registry under ~/.soulsteads/skillstore and start the catalog/API.
   --prepare-service  Set up the same registry and unit without starting it.
-  --installed-cli    Reuse the specified trusted stable v0.3.0 launcher
+  --installed-cli    Reuse the specified trusted stable launcher
                      (for example from Homebrew) without installing packages.
 
 Neither mode replaces an existing registry, unit, or CLI installation.
@@ -95,7 +104,24 @@ case "$platform" in
   *) die 'This installer supports Linux and macOS.' ;;
 esac
 [[ $mode == demo || $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
-version=0.3.0
+version=${native_version:-0.3.0}
+if [[ -n $native_version ]]; then
+  case "$platform:$(uname -m)" in
+    Linux:x86_64) target=linux-amd64; expected=$native_linux_amd64 ;;
+    Linux:aarch64|Linux:arm64) target=linux-arm64; expected=$native_linux_arm64 ;;
+    Darwin:x86_64) target=macos-x86_64; expected=$native_macos_x86_64 ;;
+    Darwin:arm64) target=macos-arm64; expected=$native_macos_arm64 ;;
+    *) die 'Unsupported native Skillstore platform.' ;;
+  esac
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || die 'Missing native release checksum.'
+  if [[ $platform == Linux ]]; then
+    minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]{1,4})?$'
+    libc=$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Linux requires glibc 2.39 or later.'
+    [[ $libc =~ $minimum ]] &&
+      (( 10#${BASH_REMATCH[1]} > 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} >= 39) )) ||
+      die 'Linux requires glibc 2.39 or later.'
+  fi
+fi
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 suite="$HOME/.soulsteads"
 bin="$suite/bin"
@@ -131,6 +157,7 @@ create_private_directory() {
 unit="$config_home/systemd/user/soulsteads-agent-skillstore.service"
 work="$suite/skillstore"
 cli="$work/venv/bin/soulsteads-skillstore"
+if [[ -n $native_version ]]; then cli="$work/native/bin/soulsteads-skillstore"; fi
 registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
@@ -146,14 +173,19 @@ if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
     [[ $installed_cli == /* ]] || die 'Supply an absolute --installed-cli path.'
     cli=$installed_cli
   fi
-  # Brew links its wheel launcher from libexec/stable/bin. Resolve the
-  # selected symlink and verify that the launcher uses that exact venv.
+  # Resolve the trusted launcher before validating its version and, for
+  # legacy wheel installs, its interpreter and package metadata.
   cli=$(readlink -f -- "$cli") ||
     die 'Could not resolve the installed Skillstore launcher.'
-  python="${cli%/*}/python"
-  [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli && -x $python ]] ||
-    die 'Use the canonical soulsteads-skillstore launcher from a trusted stable install.'
-  if ! "$python" -I - "$cli" "$version" <<'CHECK'
+  if [[ -n $native_version ]]; then
+    [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli &&
+       $("$cli" --version) == "skillstore-rust $version" ]] ||
+      die 'Use the canonical soulsteads-skillstore launcher from the selected native release.'
+  else
+    python="${cli%/*}/python"
+    [[ ${cli##*/} == soulsteads-skillstore && -f $cli && -x $cli && -x $python ]] ||
+      die 'Use the canonical soulsteads-skillstore launcher from a trusted stable install.'
+    if ! "$python" -I - "$cli" "$version" <<'CHECK'
 import shlex
 import sys
 from importlib.metadata import distribution
@@ -195,10 +227,15 @@ try:
 except (OSError, ValueError, ImportError, IndexError):
     sys.exit(1)
 CHECK
-  then
-    die 'The installed launcher must belong to the stable Soulsteads Skillstore v0.3.0 environment.'
+    then
+      die 'The installed launcher must belong to the stable Soulsteads Skillstore v0.3.0 environment.'
+    fi
   fi
   reuse=true
+elif [[ -n $native_version ]]; then
+  need curl
+  need tar
+  need shasum
 else
   need curl
   need python3
@@ -219,8 +256,15 @@ if [[ $service == true ]]; then
     if systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
       die 'A user unit is already loaded; refusing to make another.'
     fi
-    "$python" -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 8765))' 2>/dev/null ||
-      die 'Port 8765 is in use or cannot be bound. Nothing installed.'
+    if [[ -n $native_version ]]; then
+      # A failed bind check must not leave a new installation behind.
+      need ss
+      ports=$(ss -Hlt 'sport = :8765') || die 'Could not inspect the service port.'
+      [[ -z $ports ]] || die 'Port 8765 is in use. Nothing installed.'
+    else
+      "$python" -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 8765))' 2>/dev/null ||
+        die 'Port 8765 is in use or cannot be bound. Nothing installed.'
+    fi
   fi
 fi
 
@@ -237,13 +281,28 @@ else
   fi
   stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
-  asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
-  expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
+  if [[ -n $native_version ]]; then
+    bundle="soulsteads-agent-skillstore-$version-$target"
+    asset="$bundle.tar.gz"
+  else
+    asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
+    expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
+  fi
   curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
       --connect-timeout 15 --max-time 90 \
       "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v$version/$asset" \
       --output "$stage/$asset"
-  "$python" - "$stage/$asset" "$expected" <<'PY'
+  if [[ -n $native_version ]]; then
+    actual=$(shasum -a 256 < "$stage/$asset")
+    [[ ${actual%% *} == "$expected" ]] || die 'Native archive checksum mismatch.'
+    tar -xzf "$stage/$asset" -C "$stage"
+    candidate="$stage/$bundle/bin/soulsteads-skillstore"
+    [[ $("$candidate" --version) == "skillstore-rust $version" &&
+       $("$stage/$bundle/bin/skillstore" --version) == "skillstore-rust $version" ]] ||
+      die 'Unexpected native Skillstore version.'
+    "$candidate" --help >/dev/null
+  else
+    "$python" - "$stage/$asset" "$expected" <<'PY'
 import hashlib
 import sys
 
@@ -252,6 +311,7 @@ with open(sys.argv[1], "rb") as artifact:
 if actual != sys.argv[2]:
     sys.exit("Release wheel checksum mismatch; refusing to install.")
 PY
+  fi
   if [[ $mode == demo ]]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
   else
@@ -260,19 +320,27 @@ PY
     printf 'Private Skillstore directory: %s\n' "$work"
   fi
   work=$(cd "$work" && pwd -P)
-  cli="$work/venv/bin/soulsteads-skillstore"
-  mv -- "$stage/$asset" "$work/$asset"
-  rmdir -- "$stage"
-  trap - EXIT
-  UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
-  UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
+  if [[ -n $native_version ]]; then
+    cli="$work/native/bin/soulsteads-skillstore"
+    mv -- "$stage/$bundle" "$work/native"
+    rm -- "$stage/$asset"
+    rmdir -- "$stage"
+    trap - EXIT
+  else
+    cli="$work/venv/bin/soulsteads-skillstore"
+    mv -- "$stage/$asset" "$work/$asset"
+    rmdir -- "$stage"
+    trap - EXIT
+    UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
+    UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
+  fi
   if [[ $mode == demo ]]; then
     run_demo "$cli" "$work" "$mode"
     return 0
   fi
   create_private_directory "$bin"
   ln -s "$cli" "$bin/soulsteads-skillstore"
-  ln -s "$work/venv/bin/skillstore" "$bin/skillstore"
+  ln -s "${cli%/*}/skillstore" "$bin/skillstore"
 fi
 
 if [[ $reuse == true ]]; then

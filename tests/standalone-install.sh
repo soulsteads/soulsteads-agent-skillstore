@@ -34,7 +34,7 @@ bash -s < "$installer" > "$work/install.log"
 service="$HOME/.soulsteads/skillstore"
 cli="$HOME/.soulsteads/bin/soulsteads-skillstore"
 [[ -x $cli ]] || { printf '%s\n' 'No durable CLI after the default Bash install' >&2; exit 1; }
-"$cli" --help | grep -F 'usage: soulsteads-skillstore' > /dev/null
+"$cli" --help | grep -E '^(usage: soulsteads-skillstore|Usage: skillstore-rust)' > /dev/null
 "$HOME/.soulsteads/bin/skillstore" --help >/dev/null
 [[ ! -e $XDG_CONFIG_HOME && ! -e $HOME/systemctl-called ]]
 [[ ! -e $service/registry && ! -e $service/demo-skill && ! -e $HOME/Library/LaunchAgents ]]

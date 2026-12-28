@@ -2,9 +2,9 @@
 set -euo pipefail
 
 assets=$(cd -- "${1:?verified release assets directory}" && pwd -P)
-channel=${2:?stable or rust}
+channel=${2:?stable, rust or native}
 case "$channel" in
-  stable) formula=soulsteads-agent-skillstore ;;
+  stable|native) formula=soulsteads-agent-skillstore ;;
   rust) formula=soulsteads-agent-skillstore-rust ;;
   *) exit 2 ;;
 esac

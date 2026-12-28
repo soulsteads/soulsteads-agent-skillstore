@@ -13,15 +13,17 @@ PLATFORMS = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("channel", choices=("stable", "rust"))
+    parser.add_argument("channel", choices=("stable", "rust", "native"))
     parser.add_argument("version")
     parser.add_argument("assets", type=Path)
     args = parser.parse_args()
     stable = args.channel == "stable"
-    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+" + ("" if stable else r"-beta\.[0-9]+"), args.version)
-    name = "soulsteads-agent-skillstore" + ("" if stable else "-rust")
-    klass = "SoulsteadsAgentSkillstore" + ("" if stable else "Rust")
-    tag = ("v" if stable else "rust-v") + args.version
+    preview = args.channel == "rust"
+    suffix = "" if stable else r"(?:-beta\.[0-9]+)?"
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+" + suffix, args.version)
+    name = "soulsteads-agent-skillstore" + ("-rust" if preview else "")
+    klass = "SoulsteadsAgentSkillstore" + ("Rust" if preview else "")
+    tag = ("rust-v" if preview else "v") + args.version
     checksums = {}
     for line in (args.assets / "SHA256SUMS").read_text().splitlines():
         digest, filename = line.split()
@@ -45,14 +47,14 @@ def main():
             '    end',
             '  end',
             '  def message',
-            '    "Skillstore Rust preview on Linux requires glibc 2.39 or later."',
+            '    "Native Skillstore on Linux requires glibc 2.39 or later."',
             '  end',
             'end',
             '',
         ]
     text += [
         f"class {klass} < Formula",
-        '  desc "Soulsteads Agent Skillstore' + ("" if stable else " native preview") + '"',
+        '  desc "Soulsteads Agent Skillstore' + (" native preview" if preview else "") + '"',
         f'  homepage "{repo}"', f'  version "{args.version}"', '  license "Apache-2.0"',
     ]
     if stable:
@@ -71,9 +73,12 @@ def main():
                  '    bin.install_symlink libexec/"stable/bin/skillstore"']
     else:
         text += ['    libexec.install "bin", "plugins", "integrations"',
-                 '    doc.install "third-party"',
-                 '    bin.install_symlink libexec/"bin/soulsteads-skillstore-rust"']
-    command = "soulsteads-skillstore" if stable else "soulsteads-skillstore-rust"
+                 '    doc.install "third-party"']
+        command = "soulsteads-skillstore-rust" if preview else "soulsteads-skillstore"
+        text.append(f'    bin.install_symlink libexec/"bin/{command}"')
+        if not preview:
+            text.append('    bin.install_symlink libexec/"bin/skillstore"')
+    command = "soulsteads-skillstore-rust" if preview else "soulsteads-skillstore"
     text += ["  end", "  test do", f'    system bin/"{command}", "--help"']
     if stable:
         text += [
@@ -82,6 +87,9 @@ def main():
             '    system libexec/"stable/bin/python", "-I", "-c",',
             '           "import pathlib, sys, yaml; assert pathlib.Path(yaml.__file__).resolve().is_relative_to(sys.prefix)"',
         ]
+    if args.channel == "native":
+        for alias in ("soulsteads-skillstore", "skillstore"):
+            text.append(f'    assert_equal "skillstore-rust {args.version}", shell_output("#{{bin}}/{alias} --version").strip')
     text += ["  end", "end"]
     (args.assets / f"{name}.rb").write_text("\n".join(text) + "\n")
 

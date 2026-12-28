@@ -42,7 +42,7 @@ This installs the checksum-pinned stable v0.3.0 CLI in your private data
 directory and links both command names into `~/.soulsteads/bin`. If that directory
 isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
-packages, see the [release guide](release-channels.md).
+packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
 
 ### Verify the installed CLI version
 

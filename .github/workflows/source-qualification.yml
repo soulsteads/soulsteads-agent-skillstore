@@ -81,19 +81,19 @@ jobs:
           sha256sum --status -c "$TMPDIR/prepared.sha256"
           test ! -e "$SYSTEMCTL_MARKER"
           python3 -c 'import socket; s = socket.socket(); s.settimeout(1); assert s.connect_ex(("127.0.0.1", 8765)) != 0'
-          "$work/venv/bin/soulsteads-skillstore" --store "$work/registry" \
+          "$HOME/.soulsteads/bin/soulsteads-skillstore" --store "$work/registry" \
             serve --host 127.0.0.1 --port 8765 --private-read &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
           curl -q -fsS --retry 8 --retry-connrefused --retry-delay 1 --max-time 25 'http://127.0.0.1:8765/v1/health'
           curl -q -fsS 'http://127.0.0.1:8765/' > "$TMPDIR/catalog.html"
           grep -qF 'Skillstore access token' "$TMPDIR/catalog.html"
-          if SKILLSTORE_TOKEN='' "$work/venv/bin/soulsteads-skillstore" --store 'http://127.0.0.1:8765' search; then
+          if SKILLSTORE_TOKEN='' "$HOME/.soulsteads/bin/soulsteads-skillstore" --store 'http://127.0.0.1:8765' search; then
             printf '%s\n' 'Private catalog search unexpectedly accepted an unauthenticated request.' >&2
             exit 1
           fi
           for actor in local-agent local-reviewer; do
-            SKILLSTORE_TOKEN="$(cat "$work/$actor.token")" "$work/venv/bin/soulsteads-skillstore" \
+            SKILLSTORE_TOKEN="$(cat "$work/$actor.token")" "$HOME/.soulsteads/bin/soulsteads-skillstore" \
               --store 'http://127.0.0.1:8765' search > "$TMPDIR/$actor.json"
             python3 -c 'import json,sys; assert json.load(sys.stdin) == []' < "$TMPDIR/$actor.json"
           done

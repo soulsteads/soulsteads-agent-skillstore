@@ -67,3 +67,75 @@ a digest-pinned official installer and may build dependencies from source. Use t
 attach option to upload checked assets to that draft. Review the complete
 asset inventory and published digests before publishing. No PyPI upload is
 part of these workflows.
+
+## Prepare the first native stable release
+
+The `native` workflow channel is for a future stable release. The checkout’s
+`install.sh` and `scripts/install-release.sh stable` still install the verified
+Python v0.3.0 assets while the native pins are empty. The published preview
+keeps its separate executable. For a native build now, use the
+[source instructions](quickstart.md#install-from-source).
+
+Build a local archive and, on Linux, the Debian package with the current
+Cargo version. Use a new private output directory.
+
+```bash
+out=$(mktemp -d)
+scripts/package-release.sh native "$out"
+scripts/smoke-release.sh native "$out"
+```
+
+CI runs the same builds on Linux AMD64 and ARM64, Intel macOS and Apple
+silicon. The native collection contains four archives, two architecture-specific
+Debian packages, `soulsteads-agent-skillstore.rb`, `install.sh`, `install-prefix.sh`
+and a single `SHA256SUMS` covering all nine files. Both generated installers pin
+all four archive digests. They reject a mismatch before extracting or running
+the executable. PR builds may rehearse these steps with a beta version.
+The native draft workflow requires an exact final `vX.Y.Z` tag matching
+Cargo and newer than v0.3.0.
+
+For the release candidate, verify the complete artifact set and run the
+installer test on each target. The test uses the local archives and refuses
+corrupt downloads. The release workflow also tests Homebrew on each target
+and the actual Debian installations on both Linux architectures.
+
+```bash
+(cd release-assets && shasum -a 256 -c SHA256SUMS)
+bash scripts/smoke-native-install.sh release-assets
+```
+
+After qualification, use the `native` dispatch on the reviewed release tag
+to attach the verified collection to its draft. Inspect the draft and verify
+all digests before publishing. After publication, check out a fresh branch,
+verify the downloaded assets against the approved manifest, then copy the
+generated `install.sh` to the repository root and `install-prefix.sh` to
+`scripts/install-release.sh`. Submit both pin updates and the published
+version documentation for review. Keep the scripts executable. Until this
+follow-up lands, the public checkout installer keeps its existing pins.
+
+### Installation from a qualified native release
+
+Use the verified installer from that release. Linux requires glibc 2.39 or
+later. Both platforms require Bash, `curl`, `tar` and `shasum`. The native
+runtime needs no Python or uv. The Linux `--service` option also checks the
+listening port with `ss` and requires a systemd user manager.
+
+```bash
+bash ./install.sh
+export PATH="$HOME/.soulsteads/bin:$PATH"
+soulsteads-skillstore --version
+```
+
+The default install links `soulsteads-skillstore` and `skillstore` under
+`~/.soulsteads/bin` to the private payload in `~/.soulsteads/skillstore/native`.
+For a separate new prefix use `bash ./install-prefix.sh stable /absolute/new-prefix`.
+The Debian package provides both commands in `/usr/bin` and the executable
+under `/usr/lib/soulsteads-agent-skillstore/bin`. No default install starts a
+listener. For an existing registry, follow the [backup and migration
+steps](quickstart.md#move-a-python-registry).
+
+On Linux, `bash ./install.sh --prepare-service` prepares a fresh private
+registry and a user unit without starting it. Use `--service` for immediate
+activation. Add `--installed-cli /absolute/path/to/soulsteads-skillstore`
+to either command to reuse a trusted matching native installation. On macOS,
+use the [launchd setup](quickstart.md#start-your-own-registry).

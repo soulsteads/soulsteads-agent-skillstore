@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+# Populated only in the installer generated from a qualified native asset set.
+# Empty pins keep the published v0.3.0 installation path intact.
+native_version=''
+native_linux_amd64=''
+native_linux_arm64=''
+native_macos_arm64=''
+native_macos_x86_64=''
+
 channel=${1:-stable}
 prefix=${2:?absolute new installation prefix}
 case "$prefix" in /*) ;; *) exit 2 ;; esac
 [[ ! -e "$prefix" && ! -L "$prefix" ]]
+if [[ $channel == stable && -n $native_version ]]; then channel=native; fi
 case "$channel" in
+    native)
+        [[ -n $native_version ]] || { printf '%s\n' 'No pinned native stable release yet.' >&2; exit 2; }
+        name=soulsteads-agent-skillstore; tag=v$native_version; version=$native_version ;;
     stable) name=soulsteads-agent-skillstore; tag=v0.3.0; version=${tag#v} ;;
     rust) name=soulsteads-agent-skillstore-rust; tag=rust-v0.2.0-beta.1; version=${tag#rust-v} ;;
-    *) printf 'Choose stable or rust\n' >&2; exit 2 ;;
+    *) printf 'Choose stable, rust or native\n' >&2; exit 2 ;;
 esac
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) platform=linux-amd64 ;;
@@ -17,12 +29,12 @@ case "$(uname -s):$(uname -m)" in
     Darwin:x86_64) platform=macos-x86_64 ;;
     *) exit 2 ;;
 esac
-if [[ "$channel" == rust && "$platform" == linux-* ]]; then
+if [[ "$channel" != stable && "$platform" == linux-* ]]; then
     minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]{1,4})?$'
     if ! libc=$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null) ||
         [[ ! "$libc" =~ $minimum ]] ||
         (( 10#${BASH_REMATCH[1]} < 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} < 39) )); then
-        printf 'Skillstore Rust preview on Linux requires glibc 2.39 or later.\n' >&2
+        printf 'Native Skillstore on Linux requires glibc 2.39 or later.\n' >&2
         exit 2
     fi
 fi
@@ -31,10 +43,19 @@ archive="$bundle.tar.gz"
 base="https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/$tag"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-get() { curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 120 "$base/$1" -o "$work/$1"; }
-get SHA256SUMS
+get() { curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 120 "$base/$1" -o "$work/$1"; }
+if [[ "$channel" == native ]]; then
+    case "$platform" in
+        linux-amd64) expected=$native_linux_amd64 ;;
+        linux-arm64) expected=$native_linux_arm64 ;;
+        macos-arm64) expected=$native_macos_arm64 ;;
+        macos-x86_64) expected=$native_macos_x86_64 ;;
+    esac
+else
+    get SHA256SUMS
+    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+fi
 get "$archive"
-expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
 [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
 actual=$(shasum -a 256 < "$work/$archive")
 [[ "${actual%% *}" == "$expected" ]]
@@ -45,6 +66,10 @@ if [[ "$channel" == stable ]]; then
 else
     # Smoke the verified payload before creating the user's prefix.
     preview="$work/$bundle/bin/soulsteads-skillstore-rust"
+    if [[ "$channel" == native ]]; then
+        preview="$work/$bundle/bin/soulsteads-skillstore"
+        test "$("$work/$bundle/bin/skillstore" --version)" = "skillstore-rust $version"
+    fi
     test "$("$preview" --version)" = "skillstore-rust $version"
     "$preview" --help >/dev/null
     mkdir "$prefix"

@@ -123,6 +123,12 @@ class GitHub:
 
 if __name__ == "__main__":
     channel, tag, directory = sys.argv[1:]
-    pattern = {"stable": r"v\d+\.\d+\.\d+", "rust": r"rust-v\d+\.\d+\.\d+-beta\.\d+"}
+    pattern = {
+        "native": r"v[0-9]+\.[0-9]+\.[0-9]+",
+        "stable": r"v\d+\.\d+\.\d+",
+        "rust": r"rust-v\d+\.\d+\.\d+-beta\.\d+",
+    }
     require(channel in pattern and re.fullmatch(pattern[channel], tag), "invalid channel tag")
+    if channel == "native":
+        require(tuple(map(int, tag[1:].split("."))) > (0, 3, 0), "native stable must supersede v0.3.0")
     attach(GitHub(os.environ["GITHUB_REPOSITORY"]), Path(directory), channel, tag)

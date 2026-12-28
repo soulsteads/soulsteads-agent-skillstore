@@ -4,6 +4,12 @@
 set -euo pipefail
 umask 077
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+# This test is specific to the legacy wheel. Native installed launchers are
+# exercised by scripts/smoke-native-install.sh on the full release matrix.
+if ! grep -q "^native_version=''$" "$repo/install.sh"; then
+  printf '%s\n' 'Legacy wheel checks do not apply to the native installer.'
+  exit 0
+fi
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-installed-cli.XXXXXXXX")
 pid=''
 trap 'if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$fixture"' EXIT

@@ -78,11 +78,24 @@ esac
         subprocess.run(["dpkg", "--compare-versions", "0.1.9", "lt", control], check=True, timeout=15)
         subprocess.run(["dpkg", "--compare-versions", control, "lt", "0.2.0"], check=True, timeout=15)
 
+    def test_native_draft_rejects_prereleases_and_old_versions_before_network(self):
+        for tag in ("v0.2.0-beta.1", "v0.2.0", "v0.3.0", "rust-v0.4.0-beta.1"):
+            with self.subTest(tag=tag):
+                result = subprocess.run(
+                    [sys.executable, ROOT / "scripts/attach-release.py", "native", tag, self.work],
+                    env={}, capture_output=True, text=True, timeout=10,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr, "invalid channel tag|native stable must supersede")
+
     def test_collector_manifest_uses_portable_debian_names(self):
         channels = (
             ("stable", "v0.3.0", STABLE, "0.3.0", {
                 f"{STABLE}_0.3.0_all.deb", "soulsteads_agent_skillstore-0.3.0.tar.gz",
                 "soulsteads_agent_skillstore-0.3.0-py3-none-any.whl",
+            }),
+            ("native", "v1.2.3", STABLE, "1.2.3", {
+                f"{STABLE}_1.2.3_amd64.deb", f"{STABLE}_1.2.3_arm64.deb",
             }),
             ("rust", "rust-v0.2.0-beta.1", RUST, "0.2.0-beta.1", {
                 f"{RUST}_0.2.0.beta.1_amd64.deb", f"{RUST}_0.2.0.beta.1_arm64.deb",
@@ -102,7 +115,20 @@ esac
                 manifest = {filename: digest for digest, filename in (
                     line.split() for line in (output / "SHA256SUMS").read_text().splitlines()
                 )}
-                self.assertEqual(set(manifest), names | {f"{name}.rb"})
+                generated = {"install.sh", "install-prefix.sh"} if channel == "native" else set()
+                self.assertEqual(set(manifest), names | {f"{name}.rb"} | generated)
+                if channel == "native":
+                    formula = (output / f"{name}.rb").read_text()
+                    self.assertNotIn("python@3.12", formula)
+                    self.assertIn('libexec/"bin/soulsteads-skillstore"', formula)
+                    for filename in generated:
+                        script = (output / filename).read_text()
+                        self.assertIn("native_version='1.2.3'", script)
+                        for platform in PLATFORMS:
+                            pin = "native_" + platform.replace("-", "_")
+                            digest = manifest[f"{name}-{version}-{platform}.tar.gz"]
+                            self.assertIn(f"{pin}='{digest}'", script)
+                            self.assertIn(digest, formula)
                 for filename, digest in manifest.items():
                     data = (output / filename).read_bytes()
                     self.assertEqual(hashlib.sha256(data).hexdigest(), digest)

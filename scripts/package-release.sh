@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 022
-channel=${1:?stable or rust}
+channel=${1:?stable, rust or native}
 out=${2:?output directory}
 python=${PYTHON:-python3.12}
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -22,9 +22,17 @@ case "$channel" in
         version=$("$python" -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
         name=soulsteads-agent-skillstore
         ;;
-    rust)
+    rust|native)
         version=$("$python" -c 'import tomllib; print(tomllib.load(open("rust/Cargo.toml","rb"))["package"]["version"])')
-        name=soulsteads-agent-skillstore-rust
+        if [[ $channel == native ]]; then
+            name=soulsteads-agent-skillstore
+            command=soulsteads-skillstore
+            description="Native Soulsteads Agent Skillstore"
+        else
+            name=soulsteads-agent-skillstore-rust
+            command=soulsteads-skillstore-rust
+            description="Native preview of Soulsteads Agent Skillstore"
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -73,7 +81,10 @@ else
     binary="${CARGO_TARGET_DIR:-$root/rust/target}/release/skillstore-rust"
     [[ $("$binary" --version) == "skillstore-rust $version" ]]
     mkdir "$payload/bin"
-    install -m 0755 "$binary" "$payload/bin/soulsteads-skillstore-rust"
+    install -m 0755 "$binary" "$payload/bin/$command"
+    if [[ $channel == native ]]; then
+        ln -s "$command" "$payload/bin/skillstore"
+    fi
     cp -R plugins integrations "$payload/"
     "$python" scripts/rust-release-notices.py rust/Cargo.toml "$payload/third-party"
     if [[ -n "$debarch" ]]; then
@@ -90,7 +101,10 @@ else
                 *) printf 'Undeclared ELF dependency: %s\n' "$dependency" >&2; exit 1 ;;
             esac
         done < <(sed -n '/(NEEDED)/s/.*\[\([^]]*\)\].*/\1/p' <<<"$dynamic")
-        ln -s "../lib/$name/bin/soulsteads-skillstore-rust" "$dpkgroot/usr/bin/soulsteads-skillstore-rust"
+        ln -s "../lib/$name/bin/$command" "$dpkgroot/usr/bin/$command"
+        if [[ $channel == native ]]; then
+            ln -s "$command" "$dpkgroot/usr/bin/skillstore"
+        fi
         libc=$(readelf --version-info "$binary" | sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\) .*/\1/p' | sort -V | tail -1)
         [[ "$libc" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
         debversion=${version/-/\~}
@@ -102,8 +116,8 @@ Architecture: $debarch
 Maintainer: Soulsteads <soulsteads@gmail.com>
 Depends: libc6 (>= $libc), libgcc-s1, ca-certificates
 Recommends: git
-Description: Native preview of Soulsteads Agent Skillstore
- Installs separately from the stable Python Skillstore.
+Description: $description
+ Includes CLI and registry service. Installation leaves services inactive.
 DEB
         dpkg-deb --root-owner-group --build "$dpkgroot" "$out/${name}_${deb_filename_version}_${debarch}.deb"
     fi
