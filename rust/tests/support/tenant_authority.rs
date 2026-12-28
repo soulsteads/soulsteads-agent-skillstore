@@ -71,7 +71,7 @@ impl From<rusqlite::Error> for Error {
         Self::Storage
     }
 }
-type Result<T> = std::result::Result<T, Error>;
+pub(super) type Result<T> = std::result::Result<T, Error>;
 
 const APP_ID: i64 = 0x534b5441; // SKTA, separate from SKAL tracked libraries.
 const VERSION: i64 = 1;
@@ -196,15 +196,16 @@ fn schema_objects(db: &Connection) -> Result<Vec<(String, String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn validate(db: &Connection) -> Result<()> {
+fn validate(db: &Connection, app_id: i64, extension: &str) -> Result<()> {
     let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let mode: String = db.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
-    if app != APP_ID || version != VERSION || mode != "delete" {
+    if app != app_id || version != VERSION || mode != "delete" {
         return Err(Error::InvalidStore);
     }
     let expected = Connection::open_in_memory()?;
     expected.execute_batch(SCHEMA)?;
+    expected.execute_batch(extension)?;
     if schema_objects(db)? != schema_objects(&expected)? {
         return Err(Error::InvalidStore);
     }
@@ -222,6 +223,12 @@ fn validate(db: &Connection) -> Result<()> {
 impl Repository {
     /// Fixture-only, explicit host-provisioned path. Never overwrites.
     pub(super) fn provision(path: &Path) -> Result<Self> {
+        Self::provision_variant(path, APP_ID, "")
+    }
+
+    // Test-target-only schema variants have separate application identities.
+    // Neither variant imports, migrates or opens the other's database.
+    pub(super) fn provision_variant(path: &Path, app_id: i64, extension: &str) -> Result<Self> {
         private_parent(path)?;
         clean_sidecars(path)?;
         OpenOptions::new()
@@ -233,21 +240,30 @@ impl Repository {
         let mut db = connect(path)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(SCHEMA)?;
-        tx.pragma_update(None, "application_id", APP_ID)?;
+        tx.execute_batch(extension)?;
+        tx.pragma_update(None, "application_id", app_id)?;
         tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
-        validate(&db)?;
+        validate(&db, app_id, extension)?;
         Ok(Self { db })
     }
 
     /// Existing clean store only. No implicit initialization or migration.
     pub(super) fn open(path: &Path) -> Result<Self> {
+        Self::open_variant(path, APP_ID, "")
+    }
+
+    pub(super) fn open_variant(path: &Path, app_id: i64, extension: &str) -> Result<Self> {
         let db = connect(path).map_err(|_| Error::InvalidStore)?;
-        validate(&db).map_err(|_| Error::InvalidStore)?;
+        validate(&db, app_id, extension).map_err(|_| Error::InvalidStore)?;
         Ok(Self { db })
     }
 
-    fn member(db: &Connection, subject: VerifiedSubject, scope: Scope) -> Result<Membership> {
+    pub(super) fn member(
+        db: &Connection,
+        subject: VerifiedSubject,
+        scope: Scope,
+    ) -> Result<Membership> {
         db.query_row(
             "SELECT id,revision,read_catalog,manage_members,active FROM memberships
              WHERE tenant_id=?1 AND workspace_id=?2 AND principal_id=?3 AND active=1",
