@@ -234,6 +234,8 @@ esac
                     formula = (output / f"{name}.rb").read_text()
                     self.assertNotIn("python@3.12", formula)
                     self.assertIn('libexec/"bin/soulsteads-skillstore"', formula)
+                    self.assertEqual((output / "install.sh").read_bytes(),
+                                     (output / "install-prefix.sh").read_bytes())
                     for filename in generated:
                         script = (output / filename).read_text()
                         self.assertIn("native_version='1.2.3'", script)

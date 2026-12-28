@@ -30,6 +30,33 @@ jobs:
       - uses: astral-sh/setup-uv@6b9c6063abd6010835644d4c2e1bef4cf5cd0fca # v6.0.1
         with:
           enable-cache: false
+      - name: Qualify the published root installer and isolated prefix on native macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /private/tmp/skillstore-root-macos.XXXXXXXX)
+          work=$(cd "$work" && pwd -P)
+          trap 'rm -rf -- "$work"' EXIT
+          export HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
+          export XDG_CACHE_HOME="$work/cache" TMPDIR="$work/tmp" SERVICE_MARKER="$work/service-called"
+          mkdir -m 700 "$HOME" "$TMPDIR" "$work/tools"
+          for command in systemctl launchctl; do
+            printf '#!/bin/sh\ntouch "$SERVICE_MARKER"\nexit 97\n' > "$work/tools/$command"
+            chmod 700 "$work/tools/$command"
+          done
+          export PATH="$work/tools:$PATH"
+          uname -m
+          bash -s < install.sh
+          "$HOME/.soulsteads/bin/soulsteads-skillstore" --help >/dev/null
+          "$HOME/.soulsteads/bin/skillstore" --help >/dev/null
+          test ! -e "$HOME/.soulsteads/skillstore/registry"
+          bash -s -- --channel stable --prefix "$work/stable prefix" < install.sh
+          "$work/stable prefix/bin/soulsteads-skillstore" --help >/dev/null
+          "$work/stable prefix/bin/skillstore" --help >/dev/null
+          test ! -e "$XDG_CONFIG_HOME"
+          test ! -e "$HOME/Library/LaunchAgents"
+          test ! -e "$SERVICE_MARKER"
       - name: Build packages and verify local skill recovery
         shell: bash
         run: |

@@ -216,7 +216,7 @@ The optional Hermes Python and OpenClaw JavaScript plugins still run inside thei
 The `rust-v0.2.0-beta.1` prerelease provides native archives for Linux AMD64
 and ARM64 and macOS ARM64 and Intel, plus Linux Debian packages.
 Both Linux architectures require glibc 2.39 or later. Use
-`scripts/install-release.sh rust /absolute/path/to/new-prefix` for a
+`curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel rust --prefix /absolute/path/to/new-prefix` for a
 checksum-verified install. Its only public command is
 `soulsteads-skillstore-rust`. Use a separate explicit `--store` for preview
 testing. Normal Python installation remains on the stable release. The

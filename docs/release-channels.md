@@ -10,8 +10,8 @@ GitHub prerelease, then let stable continue to resolve as latest.
 
 | Channel | Bash command | Homebrew formula | Debian package | Executable |
 | --- | --- | --- | --- | --- |
-| Stable | `scripts/install-release.sh stable /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
-| Rust preview | `scripts/install-release.sh rust /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
+| Stable | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel stable --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
+| Rust preview | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel rust --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
 
 Linux AMD64 and ARM64 Rust preview packages support glibc 2.39 and newer.
 The Bash and Homebrew installers reject older or unavailable glibc before
@@ -22,8 +22,8 @@ Add each chosen prefix's `bin` to PATH. The preview does not own the stable
 command names. Use a distinct explicit registry store for preview testing.
 The root `install.sh` is the [no-clone stable CLI setup](quickstart.md#install-the-stable-release),
 with [explicit Linux service setup](quickstart.md#start-your-own-registry).
-Use the channel installer if you prefer a separate prefix. Neither default
-install starts a service.
+Use the root installer's explicit `--channel` and `--prefix` options if you
+prefer a separate prefix. Neither default install starts a service.
 
 ## Install with existing Homebrew dependencies
 
@@ -70,9 +70,9 @@ part of these workflows.
 
 ## Prepare the first native stable release
 
-The `native` workflow channel is for a future stable release. The checkout’s
-`install.sh` and `scripts/install-release.sh stable` still install the verified
-Python v0.3.0 assets while the native pins are empty. The published preview
+The `native` workflow channel is for a future stable release. The root
+`install.sh` (including `--channel stable --prefix PATH`) still installs the
+verified Python v0.3.0 assets while the native pins are empty. The published preview
 keeps its separate executable. For a native build now, use the
 [source instructions](quickstart.md#install-from-source).
 
@@ -88,9 +88,9 @@ scripts/smoke-release.sh native "$out"
 CI runs the same builds on Linux AMD64 and ARM64, Intel macOS and Apple
 silicon. The native collection contains four archives, two architecture-specific
 Debian packages, `soulsteads-agent-skillstore.rb`, `install.sh`, `install-prefix.sh`
-and a single `SHA256SUMS` covering all nine files. Both generated installers pin
-all four archive digests. They reject a mismatch before extracting or running
-the executable. PR builds may rehearse these steps with a beta version.
+and a single `SHA256SUMS` covering all nine files. Both generated installer
+asset names contain the same root script and pin all four archive digests.
+They reject a mismatch before extracting or running the executable. PR builds may rehearse these steps with a beta version.
 The native draft workflow requires an exact final `vX.Y.Z` tag matching
 Cargo and newer than v0.3.0.
 
@@ -108,9 +108,10 @@ After qualification, use the `native` dispatch on the reviewed release tag
 to attach the verified collection to its draft. Inspect the draft and verify
 all digests before publishing. After publication, check out a fresh branch,
 verify the downloaded assets against the approved manifest, then copy the
-generated `install.sh` to the repository root and `install-prefix.sh` to
-`scripts/install-release.sh`. Submit both pin updates and the published
-version documentation for review. Keep the scripts executable. Until this
+generated `install.sh` to the repository root. `install-prefix.sh` is a
+byte-identical compatibility asset name, not a separate source installer.
+Submit the root pin update and published version documentation for review.
+Keep the script executable. Until this
 follow-up lands, the public checkout installer keeps its existing pins.
 
 ### Installation from a qualified native release
@@ -128,7 +129,7 @@ soulsteads-skillstore --version
 
 The default install links `soulsteads-skillstore` and `skillstore` under
 `~/.soulsteads/bin` to the private payload in `~/.soulsteads/skillstore/native`.
-For a separate new prefix use `bash ./install-prefix.sh stable /absolute/new-prefix`.
+For a separate new prefix use `bash ./install.sh --channel stable --prefix /absolute/new-prefix`.
 The Debian package provides both commands in `/usr/bin` and the executable
 under `/usr/lib/soulsteads-agent-skillstore/bin`. No default install starts a
 listener. For an existing registry, follow the [backup and migration

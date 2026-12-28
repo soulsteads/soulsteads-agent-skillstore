@@ -13,6 +13,89 @@ native_linux_arm64=''
 native_macos_arm64=''
 native_macos_x86_64=''
 
+# Explicit isolated package installs share the same root script and pins.
+# The subshell keeps cleanup local to this one mode.
+install_prefix() (
+channel=${1:?stable, rust or native channel}
+prefix=${2:?absolute new installation prefix}
+case "$prefix" in /*) ;; *) exit 2 ;; esac
+[[ ! -e "$prefix" && ! -L "$prefix" ]]
+if [[ $channel == stable && -n $native_version ]]; then channel=native; fi
+case "$channel" in
+    native)
+        [[ -n $native_version ]] || { printf '%s\n' 'No pinned native stable release yet.' >&2; exit 2; }
+        name=soulsteads-agent-skillstore; tag=v$native_version; version=$native_version ;;
+    stable) name=soulsteads-agent-skillstore; tag=v0.3.0; version=${tag#v} ;;
+    rust) name=soulsteads-agent-skillstore-rust; tag=rust-v0.2.0-beta.1; version=${tag#rust-v} ;;
+    *) printf 'Choose stable, rust or native\n' >&2; exit 2 ;;
+esac
+case "$(uname -s):$(uname -m)" in
+    Linux:x86_64) platform=linux-amd64 ;;
+    Linux:aarch64|Linux:arm64) platform=linux-arm64 ;;
+    Darwin:arm64) platform=macos-arm64 ;;
+    Darwin:x86_64) platform=macos-x86_64 ;;
+    *) exit 2 ;;
+esac
+if [[ "$channel" != stable && "$platform" == linux-* ]]; then
+    minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]{1,4})?$'
+    if ! libc=$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null) ||
+        [[ ! "$libc" =~ $minimum ]] ||
+        (( 10#${BASH_REMATCH[1]} < 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} < 39) )); then
+        printf 'Native Skillstore on Linux requires glibc 2.39 or later.\n' >&2
+        exit 2
+    fi
+fi
+bundle="$name-$version-$platform"
+archive="$bundle.tar.gz"
+base="https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/$tag"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+get() { curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 120 "$base/$1" -o "$work/$1"; }
+if [[ "$channel" == native ]]; then
+    case "$platform" in
+        linux-amd64) expected=$native_linux_amd64 ;;
+        linux-arm64) expected=$native_linux_arm64 ;;
+        macos-arm64) expected=$native_macos_arm64 ;;
+        macos-x86_64) expected=$native_macos_x86_64 ;;
+    esac
+else
+    get SHA256SUMS
+    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+fi
+get "$archive"
+[[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
+actual=$(shasum -a 256 < "$work/$archive")
+[[ "${actual%% *}" == "$expected" ]]
+tar -xzf "$work/$archive" -C "$work"
+if [[ "$channel" == stable ]]; then
+    "${PYTHON:-python3.12}" --version >/dev/null
+    PYTHON="${PYTHON:-python3.12}" bash "$work/$bundle/install.sh" "$prefix"
+else
+    # Smoke the verified payload before creating the user's prefix.
+    preview="$work/$bundle/bin/soulsteads-skillstore-rust"
+    if [[ "$channel" == native ]]; then
+        preview="$work/$bundle/bin/soulsteads-skillstore"
+        test "$("$work/$bundle/bin/skillstore" --version)" = "skillstore-rust $version"
+    fi
+    test "$("$preview" --version)" = "skillstore-rust $version"
+    "$preview" --help >/dev/null
+    mkdir "$prefix"
+    # Roll back only the directory this process just created. Do not remove a
+    # moved/replaced prefix, or walk through a user-controlled symlink.
+    identity=$(ls -di -- "$prefix")
+    cleanup_preview() {
+        if [[ ! -L "$prefix" && -d "$prefix" && $(ls -di -- "$prefix") == "$identity" ]]; then
+            rm -rf -- "$prefix"
+        fi
+        rm -rf -- "$work"
+    }
+    trap cleanup_preview EXIT
+    cp -R "$work/$bundle/." "$prefix/"
+    trap 'rm -rf -- "$work"' EXIT
+fi
+
+)
+
 run_demo() {
   local cli=$1 work=$2 mode=$3 registry="$2/registry" token_file
   printf 'Private demo directory: %s\n' "$work"
@@ -49,6 +132,11 @@ mode=cli
 installed_cli=''
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
+  --channel)
+    [[ $# == 4 && $3 == --prefix && -n $2 && -n $4 ]] || die 'Specify --channel stable|rust|native --prefix PATH. See --help.'
+    install_prefix "$2" "$4"
+    return
+    ;;
   --demo|--installed) [[ $# == 1 ]] || die 'See --help.'; mode=${1#--} ;;
   --service|--prepare-service)
     mode=${1#--}
@@ -62,6 +150,7 @@ case "${1-}" in
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
 Usage: bash install.sh [--demo | --installed | {--service | --prepare-service} [--installed-cli /path/to/soulsteads-skillstore]]
+       bash install.sh --channel stable|rust|native --prefix /absolute/new-prefix
 
 Install the stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
 without cloning or building. No registry is created and no service is started by default.
@@ -70,6 +159,12 @@ Python 3.11+ and uv. Native archives require tar and shasum.
 
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
+
+For a separate new installation prefix:
+  --channel stable --prefix PATH  Install the published stable package (Python 3.12 for the legacy wheel archive).
+  --channel rust --prefix PATH    Install the separate Rust preview package.
+  --channel native --prefix PATH  Install a qualified pinned native stable package (if available).
+  The prefix must be absolute and must not already exist. These modes do not start a service.
 
 On Linux with systemd user services:
   --service          Set up a private registry under ~/.soulsteads/skillstore and start the catalog/API.

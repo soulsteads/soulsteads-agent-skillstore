@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the two generated installers against the exact hosted payload.
+# Exercise the generated root installer against the exact hosted payload.
 # Only the asset download is redirected to a local file.
 set -euo pipefail
 umask 077
@@ -32,9 +32,10 @@ if SKILLSTORE_TEST_BAD_ASSET=1 bash "$assets/install.sh" >"$scratch/failed.log" 
 fi
 grep -F 'Native archive checksum mismatch' "$scratch/failed.log"
 test ! -e "$HOME/.soulsteads"
-if SKILLSTORE_TEST_BAD_ASSET=1 bash "$assets/install-prefix.sh" stable "$scratch/prefix"; then exit 1; fi
+cmp "$assets/install.sh" "$assets/install-prefix.sh"
+if SKILLSTORE_TEST_BAD_ASSET=1 bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix"; then exit 1; fi
 test ! -e "$scratch/prefix"
-bash "$assets/install-prefix.sh" stable "$scratch/prefix"
+bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix"
 "$scratch/prefix/bin/skillstore" --version
 bash tests/standalone-install.sh "$assets/install.sh"
 if [[ $(uname -s) == Linux ]]; then

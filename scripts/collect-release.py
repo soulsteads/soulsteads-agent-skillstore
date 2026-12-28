@@ -113,15 +113,17 @@ if channel == "native":
     # Pin the exact four hosted archives in standalone installers. Never query
     # latest or silently change the payload when a download or validation fails.
     repo = Path(__file__).resolve().parents[1]
-    for source, target in (("install.sh", "install.sh"), ("scripts/install-release.sh", "install-prefix.sh")):
-        installer = (repo / source).read_text()
-        pins = {"native_version": version}
-        for platform in platforms:
-            pins["native_" + platform.replace("-", "_")] = checksum(output / f"{name}-{version}-{platform}.tar.gz")
-        for key, value in pins.items():
-            installer, count = re.subn(rf"(?m)^{key}='[^']*'$", f"{key}='{value}'", installer)
-            if count != 1:
-                raise SystemExit(f"missing or duplicate installer pin: {key}")
+    installer = (repo / "install.sh").read_text()
+    pins = {"native_version": version}
+    for platform in platforms:
+        pins["native_" + platform.replace("-", "_")] = checksum(output / f"{name}-{version}-{platform}.tar.gz")
+    for key, value in pins.items():
+        installer, count = re.subn(rf"(?m)^{key}='[^']*'$", f"{key}='{value}'", installer)
+        if count != 1:
+            raise SystemExit(f"missing or duplicate installer pin: {key}")
+    # Preserve the artifact inventory, with byte-identical compatibility
+    # names derived from the one reviewed root installer.
+    for target in ("install.sh", "install-prefix.sh"):
         (output / target).write_text(installer)
 manifest()
 subprocess.run([sys.executable, str(Path(__file__).with_name("release-formula.py")), channel, version, str(output)], check=True)
