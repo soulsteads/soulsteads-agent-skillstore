@@ -670,21 +670,40 @@ impl Registry {
     /// Match Python's latest reviewed stable or prerelease selection, including
     /// existing recorded version spellings. New release syntax stays strict.
     pub fn latest_reviewed(&self, name: &str) -> Result<Value, RegistryError> {
+        self.reviewed_release(name, false)?
+            .ok_or(RegistryError::NoReviewedRelease)
+    }
+
+    /// First submissions can have no catalog entry. Once a skill exists,
+    /// missing versions or invalid release data must still stop the review.
+    pub(crate) fn review_baseline(&self, name: &str) -> Result<Option<Value>, RegistryError> {
+        self.reviewed_release(name, true)
+    }
+
+    fn reviewed_release(
+        &self,
+        name: &str,
+        allow_absent: bool,
+    ) -> Result<Option<Value>, RegistryError> {
         if !valid_name(name) {
             return Err(no_skill(name));
         }
         self.with_read_lock(|root| {
-            let skills = directory_at(root, "skills", "skills")?;
-            let skill = directory_at(&skills, name, "skill")
-                .map_err(|e| missing_as(e, || no_skill(name)))?;
+            let skill = match directory_at(root, "skills", "skills").and_then(|skills| {
+                directory_at(&skills, name, "skill").map_err(|e| missing_as(e, || no_skill(name)))
+            }) {
+                Err(RegistryError::NotFound(_) | RegistryError::LookupNotFound(_))
+                    if allow_absent =>
+                {
+                    return Ok(None)
+                }
+                other => other?,
+            };
             let releases =
                 release_records(&skill, name).map_err(|e| missing_as(e, || no_skill(name)))?;
             let ordered =
                 crate::catalog::order_releases(&releases).map_err(RegistryError::Catalog)?;
-            ordered
-                .latest_reviewed()
-                .cloned()
-                .ok_or(RegistryError::NoReviewedRelease)
+            Ok(ordered.latest_reviewed().cloned())
         })
     }
 

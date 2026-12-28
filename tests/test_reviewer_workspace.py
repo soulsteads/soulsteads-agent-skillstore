@@ -3,15 +3,13 @@ from __future__ import annotations
 
 import base64
 import os
-from contextlib import contextmanager
-from threading import Thread
 
 import pytest
 
 from skillstore import package as pkg
 from skillstore.errors import NotFound, PermissionDenied
 from skillstore.remote import RemoteStore
-from skillstore.server import add_token, make_server, revoke_tokens
+from skillstore.server import add_token, revoke_tokens
 from skillstore.store import LocalStore, make_actor
 
 
@@ -22,18 +20,6 @@ def bundle(body: str, name: str = 'review-sample') -> bytes:
             False,
         ),
     })
-
-
-@contextmanager
-def running(root):
-    with make_server(str(root), require_token_for_read=True, quiet=True) as server:
-        thread = Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield f'http://127.0.0.1:{server.server_port}'
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
 
 
 def connect_in_browser(page, url, bearer):
@@ -48,7 +34,7 @@ def connect_in_browser(page, url, bearer):
     assert page.locator('#token').input_value() == ''
 
 
-def test_tracked_review_context_is_reviewer_scoped_and_compares_latest_release(tmp_path):
+def test_tracked_review_context_is_reviewer_scoped_and_compares_latest_release(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     store.submit(bundle('Reviewed baseline.'), '1.0.0', make_actor('author'))
     store.review('review-sample', '1.0.0', 'approve', make_actor('reviewer'), 'Reviewed baseline.')
@@ -56,7 +42,7 @@ def test_tracked_review_context_is_reviewer_scoped_and_compares_latest_release(t
     reader_token = add_token(store.root, 'reader')
     author_token = add_token(store.root, 'agent-author', 'agent')
 
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         author = RemoteStore(url, author_token)
         saved = author._call(
             'tracked_save',
@@ -91,11 +77,11 @@ def first_submission(url, agent_token):
     return ticket
 
 
-def test_first_review_context_distinguishes_absent_and_broken_catalog_entry(tmp_path):
+def test_first_review_context_distinguishes_absent_and_broken_catalog_entry(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     reviewer_token = add_token(store.root, 'reviewer')
     agent_token = add_token(store.root, 'agent-author', 'agent')
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         ticket = first_submission(url, agent_token)
         reviewer = RemoteStore(url, reviewer_token)
         context = reviewer._call('tracked_review_context', id=ticket['id'])
@@ -107,14 +93,16 @@ def test_first_review_context_distinguishes_absent_and_broken_catalog_entry(tmp_
         (store.root / 'skills' / ticket['name']).mkdir()
         with pytest.raises(NotFound, match='no skill named'):
             reviewer._call('tracked_review_context', id=ticket['id'])
+        (store.root / 'skills' / ticket['name'] / 'versions').mkdir()
+        assert reviewer._call('tracked_review_context', id=ticket['id'])['comparison'] is None
 
 
-def test_browser_reviews_and_publishes_first_tracked_release(tmp_path):
+def test_browser_reviews_and_publishes_first_tracked_release(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     reviewer_token = add_token(store.root, 'reviewer')
     agent_token = add_token(store.root, 'agent-author', 'agent')
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         ticket = first_submission(url, agent_token)
         reviewer = RemoteStore(url, reviewer_token)
         expected = reviewer._call('tracked_review_package', id=ticket['id'])
@@ -152,7 +140,7 @@ def test_browser_reviews_and_publishes_first_tracked_release(tmp_path):
         assert decided['note'] == 'Reviewed the first submission.'
 
 
-def test_browser_reviewer_administration_queue_context_and_fresh_write_authorization(tmp_path):
+def test_browser_reviewer_administration_queue_context_and_fresh_write_authorization(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     store.submit(bundle('Reviewed global baseline.', 'global-review'), '1.0.0', make_actor('author'))
@@ -164,7 +152,7 @@ def test_browser_reviewer_administration_queue_context_and_fresh_write_authoriza
     reviewer_token = add_token(store.root, 'reviewer')
     author_token = add_token(store.root, 'agent-author', 'agent')
 
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         author = RemoteStore(url, author_token)
         saved = author._call(
             'tracked_save', expected_revision=0,
@@ -222,7 +210,7 @@ def test_browser_reviewer_administration_queue_context_and_fresh_write_authoriza
             browser.close()
 
 
-def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog_ordinary(tmp_path):
+def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog_ordinary(tmp_path, browser_server):
     """The dashboard is a reviewer surface, not a shortcut around registry policy."""
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -237,7 +225,7 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
     reader_token = add_token(store.root, 'reader')
     agent_token = add_token(store.root, 'agent-author', 'agent')
 
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         reviewer = RemoteStore(url, reviewer_token)
         agent = RemoteStore(url, agent_token)
         saved = agent._call(
@@ -350,7 +338,7 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
 
 
 
-def test_global_catalog_keeps_applied_filters_after_release_decisions(tmp_path):
+def test_global_catalog_keeps_applied_filters_after_release_decisions(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     for name in ('shelf-approve', 'shelf-reject', 'shelf-pending', 'unrelated-reviewed'):
@@ -358,7 +346,7 @@ def test_global_catalog_keeps_applied_filters_after_release_decisions(tmp_path):
     store.review('unrelated-reviewed', '1.0.0', 'approve', make_actor('reviewer'), 'Control.')
     reviewer_token = add_token(store.root, 'reviewer')
 
-    with running(store.root) as url, browser_api.sync_playwright() as pw:
+    with browser_server(store.root) as url, browser_api.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
         page = browser.new_page()
         connect_in_browser(page, url, reviewer_token)
@@ -385,12 +373,12 @@ def test_global_catalog_keeps_applied_filters_after_release_decisions(tmp_path):
         browser.close()
 
 
-def test_administration_search_and_counts_include_later_submission_pages(tmp_path):
+def test_administration_search_and_counts_include_later_submission_pages(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     reviewer_token = add_token(store.root, 'reviewer')
     author_token = add_token(store.root, 'agent-author', 'agent')
-    with running(store.root) as url:
+    with browser_server(store.root) as url:
         author, reviewer = RemoteStore(url, author_token), RemoteStore(url, reviewer_token)
         saved = author._call('tracked_save', expected_revision=0,
                              package_b64=base64.b64encode(bundle('Pagination fixture.')).decode())
@@ -445,11 +433,11 @@ def test_administration_search_and_counts_include_later_submission_pages(tmp_pat
             browser.close()
 
 
-def test_browser_audit_subject_filter_stays_usable_at_tablet_widths(tmp_path):
+def test_browser_audit_subject_filter_stays_usable_at_tablet_widths(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     reviewer = add_token(store.root, 'reviewer')
-    with running(store.root) as url, browser_api.sync_playwright() as pw:
+    with browser_server(store.root) as url, browser_api.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
         try:
             page = browser.new_page(viewport={'width': 820, 'height': 844})

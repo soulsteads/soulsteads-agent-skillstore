@@ -724,8 +724,8 @@ fn tracked(
                 return Err(RpcError::internal());
             }
             let registry = Registry::open(root)?;
-            let comparison = match registry.latest_reviewed(&submission.name) {
-                Ok(latest) => {
+            let comparison = match registry.review_baseline(&submission.name)? {
+                Some(latest) => {
                     let version = latest["version"].as_str().ok_or_else(RpcError::internal)?;
                     let archived = registry.package(&submission.name, version)?;
                     let old =
@@ -733,12 +733,7 @@ fn tracked(
                     json!({"base": {"version": version, "digest":latest["digest"]},
                         "diff": crate::diff::diff_trees(&old, &files, &format!("{}@{version}", submission.name), &format!("tracked-{id}"))})
                 }
-                Err(
-                    RegistryError::NotFound(_)
-                    | RegistryError::LookupNotFound(_)
-                    | RegistryError::NoReviewedRelease,
-                ) => Value::Null,
-                Err(err) => return Err(err.into()),
+                None => Value::Null,
             };
             Ok(
                 json!({"submission": submission, "package": {"digest": submission.digest,

@@ -93,12 +93,22 @@ def test_guarded_submission_serializes_versions_and_preserves_old_tuples(tmp_pat
 
 @pytest.fixture
 def populated_library(tmp_path, monkeypatch):
+    # Force tied timestamps for the Python cursor tests only.
+    monkeypatch.setattr('skillstore.agent_library.now', lambda: '2026-01-01T00:00:00Z')
+    yield from populate(tmp_path, running)
+
+
+@pytest.fixture
+def browser_library(tmp_path, browser_server):
+    yield from populate(tmp_path, browser_server)
+
+
+def populate(tmp_path, serve):
     root = tmp_path / 'registry'
     LocalStore.init(root, ['reviewer'])
     owner_token = add_token(root, 'alpha', 'agent')
     reviewer_token = add_token(root, 'reviewer')
-    monkeypatch.setattr('skillstore.agent_library.now', lambda: '2026-01-01T00:00:00Z')
-    with running(root) as url:
+    with serve(root) as url:
         owner = RemoteStore(url, owner_token)
         for i in range(201):
             name = f'skill-{i:03}'
@@ -144,9 +154,9 @@ def test_tracked_review_cursor_handles_timestamp_ties_and_decisions(populated_li
         RemoteStore(url, owner_token)._call('tracked_reviews', after_id=ids[-1])
 
 
-def test_browser_can_reach_all_tracked_pages(populated_library):
+def test_browser_can_reach_all_tracked_pages(browser_library):
     browser_api = pytest.importorskip('playwright.sync_api')
-    url, owner_token, reviewer_token = populated_library
+    url, owner_token, reviewer_token = browser_library
     expect = browser_api.expect
     with browser_api.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
@@ -160,7 +170,7 @@ def test_browser_can_reach_all_tracked_pages(populated_library):
 
         connect(owner_token)
         page.locator('[data-section="tracked"]').click()
-        skills = page.locator('#view h3')
+        skills = page.locator('#view article > h3')
         expect(skills).to_have_count(200)
         more_skills = page.get_by_role('button', name='Load more skills', exact=True)
         more_skills.click()

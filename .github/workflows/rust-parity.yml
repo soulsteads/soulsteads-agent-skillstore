@@ -156,6 +156,7 @@ jobs:
           export SKILLSTORE_TEST_NATIVE="$PWD/rust/target/release/skillstore-rust"
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_desktop_app.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_browser_ui.py tests/test_management_browser.py tests/test_native_profiles.py
+          PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_desktop_session.py tests/test_reviewer_workspace.py tests/test_private_library_regressions.py tests/test_review_regressions.py tests/test_agent_library.py::test_browser_can_reach_all_tracked_pages
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py
       - name: Qualify the Linux Debian package and native container candidate
         if: runner.os == 'Linux'

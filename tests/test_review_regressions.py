@@ -1,10 +1,9 @@
 import os
-import threading
 
 import pytest
 
 from skillstore import package as pkg
-from skillstore.server import add_token, make_server
+from skillstore.server import add_token
 from skillstore.store import LocalStore, make_actor
 
 
@@ -12,22 +11,15 @@ def bundle(text='Original'):
     return pkg.pack({'SKILL.md': (f'---\nname: review-sample\ndescription: A browser test skill.\n---\n# {text}\n'.encode(), False)})
 
 
-def run_browser(store, callback):
+def run_browser(browser_server, store, callback):
     browser_api = pytest.importorskip('playwright.sync_api')
-    with make_server(str(store.root), require_token_for_read=True, quiet=True) as server:
-        worker = threading.Thread(target=server.serve_forever)
-        worker.start()
-        try:
-            with browser_api.sync_playwright() as pw:
-                browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
-                page = browser.new_page(viewport={'width': 1000, 'height': 850})
-                page.set_default_timeout(5000)
-                page.goto(f'http://127.0.0.1:{server.server_port}/')
-                callback(page, browser_api, browser, server)
-                browser.close()
-        finally:
-            server.shutdown()
-            worker.join()
+    with browser_server(store.root) as url, browser_api.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page(viewport={'width': 1000, 'height': 850})
+        page.set_default_timeout(5000)
+        page.goto(url)
+        callback(page, browser_api, browser)
+        browser.close()
 
 
 def connect(page, token):
@@ -41,22 +33,22 @@ def submit(store, name='review-sample', version='1.0.0'):
     })
 
 
-def test_agent_does_not_get_withdraw_form(tmp_path):
+def test_agent_does_not_get_withdraw_form(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     submit(store)
     store.review('review-sample', '1.0.0', 'approve', make_actor('reviewer'))
     agent = add_token(store.root, 'agent', 'agent')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, agent)
         page.get_by_role('button', name='View skill').click()
         api.expect(page.get_by_text('Withdraw release', exact=True)).to_have_count(0)
         api.expect(page.get_by_role('heading', name='1.0.0 · reviewed')).to_be_visible()
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
 
-def test_decided_submission_is_read_only_in_review_dialog(tmp_path):
+def test_decided_submission_is_read_only_in_review_dialog(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     from skillstore.agent_library import AgentLibrary
     import base64
@@ -65,7 +57,7 @@ def test_decided_submission_is_read_only_in_review_dialog(tmp_path):
     ticket = agent.tracked_submit('review-sample', saved['revision'], '1.0.0')
     reviewer = add_token(store.root, 'reviewer')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, reviewer)
         page.get_by_role('button', name='Agent revision review', exact=True).click()
         AgentLibrary(store, {'actor': 'reviewer', 'kind': 'human', 'authenticated': True}).tracked_decide(
@@ -77,17 +69,17 @@ def test_decided_submission_is_read_only_in_review_dialog(tmp_path):
         api.expect(page.get_by_text('Reject submitted version', exact=True)).to_have_count(0)
         api.expect(page.get_by_text('Approve and publish globally', exact=True)).to_have_count(0)
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
 
-def test_admin_release_shortcut_targets_exact_version(tmp_path):
+def test_admin_release_shortcut_targets_exact_version(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     submit(store, version='1.0.0')
     store.review('review-sample', '1.0.0', 'approve', make_actor('reviewer'))
     submit(store, version='1.1.0')
     reviewer = add_token(store.root, 'reviewer')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, reviewer)
         page.get_by_role('button', name='Catalog release review', exact=True).click()
         page.get_by_role('button', name='Open release review').click()
@@ -102,10 +94,10 @@ def test_admin_release_shortcut_targets_exact_version(tmp_path):
         api.expect(page.locator('#detail-content [data-review-target]')).to_have_count(0)
         api.expect(page.locator('#detail-content .release-target')).to_have_count(0)
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
 
-def test_latest_release_inspection_response_wins(tmp_path):
+def test_latest_release_inspection_response_wins(tmp_path, browser_server):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     submit(store, version='1.0.0')
     store.review('review-sample', '1.0.0', 'approve', make_actor('reviewer'))
@@ -113,7 +105,7 @@ def test_latest_release_inspection_response_wins(tmp_path):
     store.review('review-sample', '2.0.0', 'approve', make_actor('reviewer'))
     reviewer = add_token(store.root, 'reviewer')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, reviewer)
         page.get_by_role('button', name='View skill').click()
         output = page.locator('.release').filter(has=page.get_by_role('heading', name='1.0.0 · reviewed'))
@@ -136,11 +128,11 @@ def test_latest_release_inspection_response_wins(tmp_path):
         api.expect(inspection).to_contain_text('"status": "reviewed"')
         api.expect(inspection).to_contain_text('"status": "reviewed"')
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
 
 @pytest.mark.parametrize('queue_view', ['Agent revision review', 'Catalog release review'])
-def test_decision_success_survives_queue_read_failure_and_retries_without_writing(tmp_path, queue_view):
+def test_decision_success_survives_queue_read_failure_and_retries_without_writing(tmp_path, browser_server, queue_view):
     import base64
     from skillstore.agent_library import AgentLibrary
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -149,7 +141,7 @@ def test_decision_success_survives_queue_read_failure_and_retries_without_writin
     ticket = agent.tracked_submit('review-sample', saved['revision'], '1.0.0')
     reviewer = add_token(store.root, 'reviewer')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, reviewer)
         page.get_by_role('button', name=queue_view, exact=True).click()
         requests = {'decision': 0, 'queue': 0}
@@ -176,10 +168,10 @@ def test_decision_success_survives_queue_read_failure_and_retries_without_writin
         assert requests == {'decision': 1, 'queue': 2}
         assert AgentLibrary(store, {'actor': 'reviewer', 'kind': 'human', 'authenticated': True}).tracked_review_context(ticket['id'])['submission']['status'] == 'reviewed'
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
 
-def test_empty_added_file_is_named_in_review_comparison(tmp_path):
+def test_empty_added_file_is_named_in_review_comparison(tmp_path, browser_server):
     import base64
     from skillstore.agent_library import AgentLibrary
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
@@ -194,13 +186,13 @@ def test_empty_added_file_is_named_in_review_comparison(tmp_path):
     agent.tracked_submit('review-sample', saved['revision'], '1.1.0')
     reviewer = add_token(store.root, 'reviewer')
 
-    def check(page, api, browser, server):
+    def check(page, api, browser):
         connect(page, reviewer)
         page.get_by_role('button', name='Agent revision review', exact=True).click()
         page.get_by_role('button', name='Open agent review').click()
         api.expect(page.locator('#detail-content pre').last).to_contain_text('Added file: py.typed')
         api.expect(page.locator('#detail-content')).not_to_contain_text('No content changes.')
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)
 
-    run_browser(store, check)
+    run_browser(browser_server, store, check)

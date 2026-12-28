@@ -1,13 +1,12 @@
 """Browser regressions for private Agent skills library behavior."""
 import base64
 import os
-from threading import Thread
 
 import pytest
 
 from skillstore import package as pkg
 from skillstore.remote import RemoteStore
-from skillstore.server import add_token, make_server, revoke_tokens
+from skillstore.server import add_token, revoke_tokens
 from skillstore.store import LocalStore
 
 
@@ -17,23 +16,16 @@ def archive(text, name='private-demo'):
 
 
 @pytest.fixture
-def library_site(tmp_path):
+def library_site(tmp_path, browser_server):
     pytest.importorskip('playwright.sync_api')
     root = tmp_path / 'registry'
     LocalStore.init(root, reviewers=['qa-reviewer'])
     token = add_token(root, 'qa-agent', 'agent')
-    with make_server(str(root), quiet=True) as server:
-        thread = Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            url = f'http://127.0.0.1:{server.server_port}'
-            client = RemoteStore(url, token)
-            client._call('tracked_save', expected_revision=0,
-                         package_b64=base64.b64encode(archive('revision one')).decode())
-            yield url, token, client
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
+    with browser_server(root) as url:
+        client = RemoteStore(url, token)
+        client._call('tracked_save', expected_revision=0,
+                     package_b64=base64.b64encode(archive('revision one')).decode())
+        yield url, token, client
 
 
 def open_library(pw, url, token, init_script=None, wait_skill=True):
@@ -69,7 +61,7 @@ def open_review_request(page, revision):
     row = card.locator('section.release').filter(
         has=page.get_by_role('heading', name=f'Revision {revision}', exact=True))
     row.locator('summary').filter(has_text='Submit for global review').press('Enter')
-    return row.locator('.tracked-submit')
+    return row.locator('.tracked-submit').filter(has=page.get_by_label('Global version', exact=True))
 
 
 def send_review_request(form, version):
@@ -399,7 +391,7 @@ def test_pending_save_locks_editor_and_card_shortcuts(library_site):
         browser.close()
 
 
-def test_operator_can_page_owner_suggestions_and_open_exact_id(tmp_path):
+def test_operator_can_page_owner_suggestions_and_open_exact_id(tmp_path, browser_server):
     browser_api = pytest.importorskip('playwright.sync_api')
     from skillstore.agent_library import AgentLibrary
 
@@ -413,23 +405,16 @@ def test_operator_can_page_owner_suggestions_and_open_exact_id(tmp_path):
         db.executemany('INSERT INTO revisions VALUES (?, ?, 1, ?, ?, ?, ?, ?)',
             [(f'qa-agent-{i:03}', 'private-demo', f'digest-{i}', 'Private fixture.', 'qa-agent',
               '2026-01-01T00:00:00Z', b'inert') for i in range(1, 202)])
-    with make_server(str(root), quiet=True) as server:
-        thread = Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            url = f'http://127.0.0.1:{server.server_port}'
-            with browser_api.sync_playwright() as pw:
-                browser, page = open_library(pw, url, token, wait_skill=False)
-                browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(200)
-                page.get_by_role('button', name='Load more agent IDs').click()
-                browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(201)
-                assert page.locator('#tracked-agent-ids option').last.get_attribute('value') == 'qa-agent-201'
-                field = page.get_by_label('Agent ID')
-                field.fill('qa-agent-201')
-                page.get_by_role('button', name='Open agent library').click()
-                page.get_by_role('heading', name='private-demo', exact=True).wait_for()
-                assert page.locator('#view').get_by_text('Revision 1', exact=True).is_visible()
-                browser.close()
-        finally:
-            server.shutdown()
-            thread.join(timeout=5)
+    with browser_server(root) as url:
+        with browser_api.sync_playwright() as pw:
+            browser, page = open_library(pw, url, token, wait_skill=False)
+            browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(200)
+            page.get_by_role('button', name='Load more agent IDs').click()
+            browser_api.expect(page.locator('#tracked-agent-ids option')).to_have_count(201)
+            assert page.locator('#tracked-agent-ids option').last.get_attribute('value') == 'qa-agent-201'
+            field = page.get_by_label('Agent ID')
+            field.fill('qa-agent-201')
+            page.get_by_role('button', name='Open agent library').click()
+            page.get_by_role('heading', name='private-demo', exact=True).wait_for()
+            assert page.locator('#view').get_by_text('Revision 1', exact=True).is_visible()
+            browser.close()
