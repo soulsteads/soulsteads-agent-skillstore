@@ -8,8 +8,13 @@ whose optional second backend is PostgreSQL.
 
 ## Evidence and scope
 
-Reviewed main `d7f83c5` and Rust cutover PR [#110](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/110)
-head `a74462cc`:
+Initially reviewed main `d7f83c5` and [#110](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/110).
+Current source audit: main [`4827cb5`](https://github.com/soulsteads/soulsteads-agent-skillstore/commit/4827cb5ecff99a38be15424e6bbd378375c37875),
+which includes native parity fixes (#110, #111), the single-registry system
+listener manifest (#113), one shared web asset tree (#123), and explicit
+Python named Git sources (#97). The supported release remains Python; the
+native preview is still opt-in. None of these changes establish tenant
+authority or change the published installer pins.
 
 - `src/skillstore/store.py` (`LocalStore`): one caller-controlled
   registry root, `store.json` identity and reviewer policy, immutable
@@ -42,21 +47,48 @@ head `a74462cc`:
   ticket origin and deterministic approval audit ID reconcile a failed SQL
   commit after a global publication. This ordering and idempotency are
   essential, not incidental.
-- `rust/src/native_service.rs` on #110 rechecks the bearer grant for each
-  browser RPC, keeps session digests rather than bearer plaintext and keeps
-  browser-session authority distinct from API/MCP credentials. #110 is not a
-  SQLite/PG migration. #104/#105 add opt-in named owner/operator access to
-  *stable Python* (stacked on #98); #103 requests matching Rust enrollment.
-  Do not duplicate these login mechanisms or silently extend their grants.
+- Current `rust/src/native_service.rs` rechecks the bearer grant at browser
+  RPC dispatch, retains digests rather than plaintext bearers, and separates
+  browser-session authority from API/MCP credentials. That is not evidence
+  of transaction-bound readmission for every protected operation.
+  [#98](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/98),
+  [#104](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/104)
+  and [#105](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/105)
+  remain separate, unmerged stable-Python Manager launch, named owner and
+  named operator work; #103 requests matching Rust enrollment. Manager main
+  [`d09fe99`](https://github.com/soulsteads/soulsteads-agent-manager/commit/d09fe99ba51d64fea2121c71e73148a13ff57a36)
+  still has a Router-specific Vault launch binding, not a Skillstore adapter.
+  A real native Manager handoff requires separately reviewed paired product
+  binding, verified enrollment and current-grant admission. Do not reuse
+  Router authority for Skillstore or imply that this design enables either.
 - `docs/ARCHITECTURE.md` and the local installation implementation
   (`src/skillstore/install.py`, `rust/src/managed_install.rs`) distinguish
   registry review, local target adoption and tracking-only backups.
   A reviewed release does not install or execute a skill. Local receipts,
   retained trees, active-session locks, transactions and recovery directories
   belong to the selected OS-owned target, not to the remote registry.
-  #113's system-manifest preview still chooses one explicitly provisioned
-  registry under a non-root service identity. Do not make the existing
-  listener manifest multi-tenant by accident.
+  Merged #113's source-level system listener manifest chooses one explicitly
+  provisioned registry under a non-root service identity. Do not make the
+  existing listener manifest multi-tenant by accident.
+
+### Paired Manager sign-in prerequisite
+
+Manager remains optional. A future Skillstore adapter must bind a selected
+Skillstore instance and its existing eligible principal, not inherit a Router
+key or the Manager owner role. Skillstore remains the authority for the
+browser session and its current grant. The paired acceptance fixture must
+prove the intended one-use, short-lived launch receipt, exact tab/instance
+binding, named sign-in and confirmed logout, expiry, and denial of stale
+admission after grant revocation. A separate positive control must preserve
+ordinary manual bearer sign-in and reviewed-only API/MCP usage. A held-writer
+case must exercise the actual protected operation's admission at its
+transaction boundary; testing an admission helper after an artificial wait
+alone does not establish that behavior.
+
+Until both products provide the reviewed contract, do not add a Skillstore
+button to Manager that falls back to Router login or treats a credential as
+a universal downstream owner grant. The existing independent installations
+and manual sign-in continue to work without Manager.
 
 ## Proposed model
 
@@ -139,14 +171,15 @@ catalogue, not a replacement for existing registry bytes:
 
 ## Smallest implementation slices
 
-1. **Authority repository only** (first PR after #110/source parity
-   reconciliation): new isolated Rust module with typed tenant/principal
+1. **Authority repository only:** isolated Rust module with typed tenant/principal
    IDs, role grants, SQLite schema and atomic membership/revocation writes.
    Internal transaction-bound lookup returns a verified tenant context and
    deny-by-default errors. No new network API, UI, existing auth changes,
    automatic installer behavior, DB migration, or legacy file writes.
-   Use fresh disposable fixture DBs. This is a testable prerequisite, not
-   multiuser functionality shipped.
+   Use fresh disposable fixture DBs. The draft
+   [#118](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/118)
+   is a test-only reference for this prerequisite; it is not shipped
+   multiuser functionality and requires current-base qualification.
 2. **Opt-in tenant-aware service read pilot:** host-provision two disposable
    registries, create two humans plus an agent each via the explicit
    provisioning path, use a verified enrollment/session context, enforce
@@ -154,15 +187,21 @@ catalogue, not a replacement for existing registry bytes:
    to read-only reviewed catalogue in this mode initially. Keep existing
    single-registry listener path and published CLI contract unchanged. Do
    not expose a partial mode where unconverted methods fall through to
-   unscoped legacy dispatch. Align with #98/#104/#105/#103 authority and
-   #110, after independently verifying their landed behavior.
+   unscoped legacy dispatch. Align with the existing merged native parity
+   and separately qualify the unmerged #98/#104/#105/#103 authority work.
 3. **Scoped writes and UI:** complete private library, submission, review,
    proposal, audit and ownership actions; tenant administration and
    named-user onboarding/sign-in/logout with service-owned session
    revalidation. Update native CLI/remote client and reviewed-only MCP
    integration only after exact compatible boundaries are qualified.
    Preserve independent review, explicit adoption and current local
-   target ownership.
+   target ownership. Draft [#119](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/119)
+   and [#120](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/120)
+   are stacked marketplace metadata and isolated loopback HTTP **fixtures**,
+   not actual product login, publishing, package access, adoption or a
+   marketplace service. A future public catalogue requires an explicit
+   independently reviewed publication boundary, never anonymous access to
+   private tenant data.
 4. **PostgreSQL parity:** same authority repository contract, test with
    disposable PostgreSQL and SQLite including transaction collisions,
    restart, revocation, audit/receipt readback, backup and restore.
@@ -192,5 +231,7 @@ fixture as proof of full multiuser, PostgreSQL, browser or release parity.
 Each later slice requires real native/Linux/macOS service qualification
 within its supported environment, additional installed service/CLI/browser
 proof for functionality it exposes, and an independent review of the
-exact candidate. Existing Python/Rust cutover and system-service PRs remain
-separate until their own qualification succeeds.
+exact candidate. Merged native parity and single-registry listener changes
+remain separate from the proposed tenant model. The unmerged identity and
+marketplace reference stacks require their own exact-current reviews and
+qualification; none is evidence of production multiuser readiness.
