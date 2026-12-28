@@ -104,6 +104,18 @@ pub(crate) struct AssignedRelease {
     decided_at: String,
 }
 
+impl AssignedRelease {
+    fn from_submission(row: Submission) -> Result<Self, TrackedReadError> {
+        Ok(Self {
+            id: row.id,
+            name: row.name,
+            version: row.version,
+            digest: row.digest,
+            decided_at: row.decided_at.ok_or(TrackedReadError::InvalidRow)?,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub enum TrackedReadError {
     Usage(&'static str),
@@ -702,16 +714,14 @@ impl TrackedLibrary {
         let mut releases = Vec::new();
         while let Some(row) = rows.next()? {
             let s = read_submission(row)?;
-            if !s.agents.is_some_and(|a| a.0.iter().any(|id| id == owner)) {
+            if !s
+                .agents
+                .as_ref()
+                .is_some_and(|a| a.0.iter().any(|id| id == owner))
+            {
                 return Err(TrackedReadError::InvalidRow);
             }
-            releases.push(AssignedRelease {
-                id: s.id,
-                name: s.name,
-                version: s.version,
-                digest: s.digest,
-                decided_at: s.decided_at.ok_or(TrackedReadError::InvalidRow)?,
-            });
+            releases.push(AssignedRelease::from_submission(s)?);
         }
         Ok(releases)
     }
@@ -720,23 +730,28 @@ impl TrackedLibrary {
         &self,
         owner: &str,
         id: &str,
-    ) -> Result<Vec<u8>, TrackedReadError> {
+    ) -> Result<(AssignedRelease, Vec<u8>), TrackedReadError> {
         owner_id(owner)?;
         if !id.starts_with("selected-") {
             return Err(TrackedReadError::NotFound("no matching review submission"));
         }
         let row = self.submission(id)?;
-        if row.status != "reviewed" || !row.agents.is_some_and(|a| a.0.iter().any(|id| id == owner))
+        if row.status != "reviewed"
+            || !row
+                .agents
+                .as_ref()
+                .is_some_and(|a| a.0.iter().any(|id| id == owner))
         {
             return Err(TrackedReadError::NotFound("no matching review submission"));
         }
-        bundle(
+        let bytes = bundle(
             self.db.as_ref().expect("submission requires a database"),
             &row.owner,
             &row.name,
             row.revision,
             Some(&row.digest),
-        )
+        )?;
+        Ok((AssignedRelease::from_submission(row)?, bytes))
     }
 
     pub fn reviews(&self, after_id: Option<&str>) -> Result<Vec<Submission>, TrackedReadError> {

@@ -9,6 +9,7 @@ import pytest
 from skillstore import package
 from skillstore.agent_library import AgentLibrary
 from skillstore.errors import PermissionDenied, UsageError
+from skillstore.install import Installation
 from skillstore.remote import RemoteStore
 from skillstore.server import add_token
 from skillstore.store import LocalStore
@@ -221,3 +222,72 @@ def test_selected_review_revalidates_digest_and_audience(registry, tmp_path, bro
             db.execute("UPDATE selected_submissions SET agents=?", (json.dumps(['bob']),))
         cli(url, tokens['reviewer'], 'decide', ticket['id'], 'approve', '--agents', 'alice', fails=True)
         assert cli(url, tokens['bob'], 'assigned') == []
+
+
+def test_managed_assignment_then_global_update(registry, tmp_path, browser_server):
+    store, tokens = registry
+    root = tmp_path / 'sample-skill'
+    target = tmp_path / 'skills'
+    live = target / 'sample-skill' / 'SKILL.md'
+    write_skill(root, 'First private revision')
+
+    def run(user, *args, fails=False, location=None):
+        p = subprocess.run([NATIVE, '--store', location or url.rstrip('/'), *map(str, args), '--target', target],
+                           env={**os.environ, 'SKILLSTORE_TOKEN': tokens[user]}, timeout=10,
+                           capture_output=True, text=True)
+        if fails:
+            assert p.returncode != 0
+            return
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+    with browser_server(store.root) as url:
+        saved = cli(url, tokens['author'], 'save', root, '--expected-revision', 0)
+        ticket = cli(url, tokens['author'], 'submit', 'sample-skill', 1, '1.0.0', '--agents', 'alice,future')
+        ident = ticket['id']
+        selected = ('sample-skill', '--assigned', ident)
+        run('alice', 'install', *selected, fails=True)
+        cli(url, tokens['reviewer'], 'decide', ident, 'approve', '--agents', 'alice,future', '--note', 'Private')
+        write_skill(root, 'Second global revision')
+        cli(url, tokens['author'], 'save', root, '--expected-revision', 1)
+    tokens['future'] = add_token(store.root, 'future', 'agent')
+    with browser_server(store.root) as url:
+        for command in ('preview', 'install'):
+            run('bob', command, *selected, fails=True)
+            run('alice', command, *selected, '--version', '1.0.0', fails=True)
+            run('alice', command, 'other', '--assigned', ident, fails=True)
+            run('alice', command, *selected, location=store.root, fails=True)
+        assert not live.exists()
+        preview = run('future', 'preview', *selected)['release']
+        assert not live.exists()
+        assert preview['provenance'] == {'type': 'assignment', 'id': ident}
+        assert preview['digest'] == preview['review']['digest_reviewed'] == saved['digest']
+        assert set(preview['review']) == {'digest_reviewed', 'decided_at'}
+        receipt = run('future', 'install', *selected)
+        assert receipt == run('future', 'install', *selected)
+        original = live.read_bytes()
+        assert b'First private revision' in original
+        session = run('future', 'session-begin', 'working')
+        run('future', 'install', *selected, fails=True)
+        run('future', 'session-end', session['session'])
+        live.write_bytes(original + b'Local change')
+        run('future', 'install', *selected, fails=True)
+        assert live.read_bytes() == original + b'Local change'
+        live.write_bytes(original)
+        publication = cli(url, tokens['author'], 'submit', 'sample-skill', 2, '2.0.0')
+        cli(url, tokens['reviewer'], 'decide', publication['id'], 'approve')
+        # No fallback to an available global release for an unauthorized assignment.
+        run('bob', 'install', *selected, fails=True)
+        assert live.read_bytes() == original
+        upgraded = run('future', 'install', 'sample-skill', '--version', '2.0.0')
+        assert upgraded['history'][0]['receipt']['provenance'] == receipt['provenance']
+        assert b'Second global revision' in live.read_bytes()
+    restored = run('future', 'rollback', 'sample-skill', '1.0.0', location=store.root)
+    assert restored['provenance'] == receipt['provenance']
+    assert live.read_bytes() == original
+    # The legacy client can still recover the global receipt and return to
+    # the assignment without reaching the registry or learning other agents.
+    previous = Installation(target).rollback('sample-skill', '2.0.0')
+    assert previous['digest'] == upgraded['digest']
+    assert Installation(target).rollback('sample-skill', '1.0.0')['provenance'] == receipt['provenance']
+    assert live.read_bytes() == original

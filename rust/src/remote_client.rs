@@ -242,6 +242,10 @@ impl RemoteClient {
 
     pub fn package(&self, name: &str, version: &str) -> Result<Vec<u8>, RemoteError> {
         let package = self.call("package", json!({"name":name,"version":version}))?;
+        Self::decode_package(&package)
+    }
+
+    pub(crate) fn decode_package(package: &Value) -> Result<Vec<u8>, RemoteError> {
         let encoded = package
             .get("package_b64")
             .and_then(Value::as_str)

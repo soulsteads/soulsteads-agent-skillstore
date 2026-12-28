@@ -851,7 +851,15 @@ fn remote_package(
     let archive = remote
         .package(name, version)
         .map_err(|e| ManagedError::Remote(Box::new(e)))?;
-    let tree = unpack(&archive).map_err(ManagedError::Package)?;
+    verified_package(name, release, &archive)
+}
+
+fn verified_package(
+    name: &str,
+    release: Value,
+    archive: &[u8],
+) -> Result<(Value, Tree), ManagedError> {
+    let tree = unpack(archive).map_err(ManagedError::Package)?;
     crate::package::verify_digest(&tree, digest_check(&release)?, "download")
         .map_err(ManagedError::Package)?;
     let report = validation::validate(
@@ -865,6 +873,60 @@ fn remote_package(
         )));
     }
     Ok((release, tree))
+}
+
+// Selected decisions are immutable. The registry sends the recipient-visible
+// receipt and the exact approved bytes together from one read snapshot.
+fn assigned_package(
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    id: &str,
+) -> Result<(Value, Tree), ManagedError> {
+    name_check(name)?;
+    crate::tracked_schema::ticket(id.strip_prefix("selected-").unwrap_or(""))
+        .map_err(|_| refuse("expected a selected review ID"))?;
+    let response = remote
+        .call("tracked_assigned_package", json!({"id": id}))
+        .map_err(|e| ManagedError::Remote(Box::new(e)))?;
+    let assigned = &response["assigned"];
+    if assigned["id"] != id
+        || assigned["name"] != name
+        || !assigned["decided_at"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Err(refuse("registry did not confirm the requested assignment"));
+    }
+    let receipt = json!({
+        "name": name, "version": assigned["version"], "digest": assigned["digest"],
+        "store": remote.location(), "provenance": {"type":"assignment", "id":id},
+        "review": {"digest_reviewed": assigned["digest"], "decided_at": assigned["decided_at"]}
+    });
+    receipt_check(&receipt, name)?;
+    let bytes = crate::remote_client::RemoteClient::decode_package(&response)
+        .map_err(|e| ManagedError::Remote(Box::new(e)))?;
+    verified_package(name, receipt, &bytes)
+}
+
+pub fn install_assigned(
+    target: impl AsRef<Path>,
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    id: &str,
+) -> Result<Value, ManagedError> {
+    let (receipt, tree) = assigned_package(remote, name, id)?;
+    commit_package(target, name, &tree, receipt)
+}
+
+pub fn preview_assigned(
+    target: impl AsRef<Path>,
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    id: &str,
+    recover_pending: bool,
+) -> Result<Value, ManagedError> {
+    let (receipt, tree) = assigned_package(remote, name, id)?;
+    preview_package(target, name, &tree, receipt, recover_pending)
 }
 
 pub fn install_remote(

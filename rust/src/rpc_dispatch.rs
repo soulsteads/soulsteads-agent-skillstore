@@ -523,9 +523,9 @@ fn tracked(
         "tracked_assigned_package" => {
             known(method, params, &["owner", "id"])?;
             let owner = owner()?;
-            let bytes =
+            let (assigned, bytes) =
                 TrackedLibrary::open(root)?.assigned_package(owner, string(params, "id")?)?;
-            Ok(json!({"package_b64":STANDARD.encode(bytes)}))
+            Ok(json!({"assigned":assigned,"package_b64":STANDARD.encode(bytes)}))
         }
         "tracked_save" => {
             use crate::tracked_write::{self, SaveRequest};

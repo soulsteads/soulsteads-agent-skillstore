@@ -637,11 +637,17 @@ soulsteads-skillstore tracked decide ID approve --agents alpha,beta --note "Revi
 # As alpha or beta
 soulsteads-skillstore tracked assigned
 soulsteads-skillstore tracked assigned-get ID ./demo-skill-1.0.0.tar.gz
+
+# Optional managed adoption in this agent's own skills directory
+soulsteads-skillstore preview demo-skill --assigned ID --target ./skills
+soulsteads-skillstore install demo-skill --assigned ID --target ./skills
 ```
 
 Choose **Submit for selected agents** and supply 1–64 distinct, case-sensitive IDs. Check each ID before approval. IDs refer to stable registry identities, including agents provisioned later. Avoid reusing an ID for a different agent. A selected ticket requires a designated human who neither saved nor submitted the revision. The reviewer must confirm the exact list. Use `reject` with that list to decline. Changing the list creates a separate ticket. Each approval pins the submitted bytes, even when the author saves later revisions.
 
-Only the selected profiles and their designated operator can retrieve an assigned package. They receive the artifact identity and approval time. Author history, other recipients and review notes stay private. Reviewers retain access to submitted copies for inspection. To adopt an approved package, inspect the download and upload it to your own profile with the current revision number. Approval does not modify a local harness. Use `--after-id ID` to continue a full page of assignments or promotions.
+Only the selected profiles and their designated operator can retrieve an assigned package. They receive the artifact identity and approval time. Author history, other recipients and review notes stay private. Reviewers retain access to submitted copies for inspection. To save a separate private copy, inspect the download and upload it to your own profile with the current revision number. Approval does not modify a local harness. Use `--after-id ID` to continue a full page of assignments or promotions.
+
+Use the recipient’s agent token and a registry URL for managed adoption. Select a private target that only this agent uses. Local files and rollback snapshots remain available to anyone who can read that directory. The CLI verifies the assigned ticket, skill name and approved digest, then applies the usual local edit and session checks. If the registry cannot confirm the assignment, installation stops. To adopt a later global release in the same target, replace `--assigned ID` with `--version VERSION` in both commands. The earlier receipt and files remain in local rollback history.
 
 **Submit for global review** or `tracked submit NAME REVISION VERSION` without `--agents` requests publication to everyone with catalog access. A separate decision is required to publish a revision globally, including one previously approved for selected agents. Selected tickets stay in their own private SQLite table. Legacy Python servers cannot display or decide these tickets. Keep the entire private database during migration.
 

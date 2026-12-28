@@ -20,6 +20,7 @@ const HELP: &str = "Skillstore (native Rust CLI, catalog and managed targets)
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, propose, proposals, proposal-diff, decide
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
+  preview or install NAME [--version VERSION | --assigned ID] --target PATH
 Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
   tracked profile, owners, list, history NAME, save PATH --expected-revision N, get NAME N OUTPUT.
   tracked submit NAME N VERSION [--agents ID,ID] (all agents when omitted).
@@ -602,9 +603,13 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "withdraw" => (&["reason"], &[], 2),
         "propose" => (&["base-version", "rationale"], &[], 2),
         "decide" => (&["version", "note"], &[], 2),
-        "install" => (&["target", "version", "harness", "scope", "root"], &[], 1),
+        "install" => (
+            &["target", "version", "assigned", "harness", "scope", "root"],
+            &[],
+            1,
+        ),
         "preview" => (
-            &["target", "version", "harness", "scope", "root"],
+            &["target", "version", "assigned", "harness", "scope", "root"],
             &["no-recover"],
             1,
         ),
@@ -639,6 +644,32 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
             _ => Err(Failure::usage("pass exactly one of --target or --harness")),
         }
     };
+    if let Some(id) = opts.get("assigned") {
+        if opts.get("version").is_some() {
+            return Err(Failure::usage(
+                "--assigned and --version cannot be combined",
+            ));
+        }
+        let remote = global
+            .remote()?
+            .ok_or_else(|| Failure::usage("--assigned requires a registry URL"))?;
+        return if cmd == "install" {
+            Ok(managed_install::install_assigned(
+                target()?,
+                &remote,
+                &p[0],
+                id,
+            )?)
+        } else {
+            Ok(managed_install::preview_assigned(
+                target()?,
+                &remote,
+                &p[0],
+                id,
+                opts.get("no-recover").is_none(),
+            )?)
+        };
+    }
     if matches!(
         cmd,
         "submit" | "review" | "withdraw" | "propose" | "decide" | "install" | "preview"
