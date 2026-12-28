@@ -2,15 +2,14 @@
 
 ## Choose a channel
 
-Stable Skillstore is Python and ships as `v0.3.0`. Keep it marked as the latest
-stable GitHub release. Its wheel and source distribution continue to support
+The currently published stable Skillstore release is Python `v0.3.0`. The root installer follows the latest qualified stable GitHub release; the new native stable channel is selected only after its numeric release is published and matches the complete native manifest. Its wheel and source distribution continue to support
 Python 3.11 and later. The target-specific archive bundles wheels for
 CPython 3.12. The Rust preview tag is `rust-v0.2.0-beta.1`. Create it as a
 GitHub prerelease, then let stable continue to resolve as latest.
 
 | Channel | Bash command | Homebrew formula | Debian package | Executable |
 | --- | --- | --- | --- | --- |
-| Stable | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel stable --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
+| Python compatibility (v0.3.0) | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel python --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
 | Rust preview | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel rust --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
 
 Linux AMD64 and ARM64 Rust preview packages support glibc 2.39 and newer.
@@ -70,9 +69,7 @@ part of these workflows.
 
 ## Prepare the first native stable release
 
-The `native` workflow channel is for a future stable release. The root
-`install.sh` (including `--channel stable --prefix PATH`) still installs the
-verified Python v0.3.0 assets while the native pins are empty. The published preview
+The `native` workflow channel is for a future stable release. The dynamic root `install.sh` currently resolves the published Python v0.3.0 release. Explicit `--version v0.3.0` or `--channel python --prefix PATH` preserves that compatibility package after a native stable release. The native generated installer remains separately pinned to its own release. The published preview
 keeps its separate executable. For a native build now, use the
 [source instructions](quickstart.md#install-from-source).
 
@@ -106,13 +103,7 @@ bash scripts/smoke-native-install.sh release-assets
 
 After qualification, use the `native` dispatch on the reviewed release tag
 to attach the verified collection to its draft. Inspect the draft and verify
-all digests before publishing. After publication, check out a fresh branch,
-verify the downloaded assets against the approved manifest, then copy the
-generated `install.sh` to the repository root. `install-prefix.sh` is a
-byte-identical compatibility asset name, not a separate source installer.
-Submit the root pin update and published version documentation for review.
-Keep the script executable. Until this
-follow-up lands, the public checkout installer keeps its existing pins.
+all digests before publishing. After publication, verify the real published digest inventory and the dynamic root installer resolves and installs the new exact stable package. The generated pinned `install.sh` and `install-prefix.sh` are byte-identical compatibility assets, not additional public source installers. Do not replace the dynamic repository root script with a generated immutable release copy; the exact release assets retain their independent pins. Update published-version documentation only after qualification and actual publication.
 
 ### Installation from a qualified native release
 

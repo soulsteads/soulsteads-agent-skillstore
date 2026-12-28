@@ -35,7 +35,7 @@ if grep -q "^native_version=''$" "$installer"; then
   # Neither failure may claim the installation path or leave private staging.
   printf 'PyYAML<6\n' > "$work/constraints.txt"
   for setting in UV_OFFLINE=1 "UV_CONSTRAINT=$work/constraints.txt"; do
-    if env "$setting" bash -s < "$installer" > "$work/dependency.log" 2>&1; then
+    if env "$setting" bash -s -- --version v0.3.0 < "$installer" > "$work/dependency.log" 2>&1; then
       printf '%s\n' 'Unexpected success with unavailable dependencies.' >&2
       exit 1
     fi
@@ -74,10 +74,16 @@ PATH="$work/no-install:${cli%/*}:$PATH" bash -s -- --installed < "$installer" > 
 grep -F 'Ready registry:' "$work/installed-demo.log" > /dev/null
 [[ ! -e $UNEXPECTED_INSTALL_TOOL && ! -e $XDG_CONFIG_HOME && ! -e $service/registry && ! -e $HOME/systemctl-called ]]
 if [[ $(uname -s) == Linux && $EUID != 0 ]]; then
+  prepare_args=(--prepare-service)
+  if [[ -x "$service/native/bin/soulsteads-skillstore" ]] && grep -q "^native_version=''$" "$installer"; then
+    # The raw dynamic installer requires an explicit trusted native CLI to
+    # reuse it; the generated immutable native installer has its own pins.
+    prepare_args+=(--installed-cli "$cli")
+  fi
   # A failed prepare must leave the existing CLI ready to retry after fixing
   # the config directory, without stranding a registry or either token.
   mkdir -m 500 "$XDG_CONFIG_HOME"
-  if PATH="$work/no-install:$PATH" bash -s -- --prepare-service < "$installer" > "$work/readonly.log" 2>&1; then
+  if PATH="$work/no-install:$PATH" bash -s -- "${prepare_args[@]}" < "$installer" > "$work/readonly.log" 2>&1; then
     printf '%s\n' 'Unexpected service setup under read-only config.' >&2
     exit 1
   fi
@@ -87,7 +93,7 @@ if [[ $(uname -s) == Linux && $EUID != 0 ]]; then
   "$cli" --help >/dev/null
 
   # Preparing a service after a normal install must work in the same HOME.
-  if ! PATH="$work/no-install:$PATH" bash -s -- --prepare-service < "$installer" > "$work/prepare.log" 2>&1; then
+  if ! PATH="$work/no-install:$PATH" bash -s -- "${prepare_args[@]}" < "$installer" > "$work/prepare.log" 2>&1; then
     cat "$work/prepare.log" >&2
     printf '%s\n' 'Service preparation failed after the default install in the same home.' >&2
     exit 1

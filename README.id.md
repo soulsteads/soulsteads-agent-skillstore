@@ -45,7 +45,7 @@ Skill dapat menyertakan berkas pendukung dan contoh selain instruksi. Katalog me
 
 ## Mulai cepat
 
-**Linux:** untuk memasang Skillstore dan memulai layanan pengguna privatnya, jalankan perintah ini dalam sesi login systemd. Anda memerlukan Python 3.11+, `curl`, dan `uv`.
+**Linux:** untuk memasang Skillstore dan memulai layanan pengguna privatnya, jalankan perintah ini dalam sesi login systemd. Anda memerlukan `curl` dan, untuk rilis Python v0.3.0 yang telah diterbitkan, Python 3.11+ dan `uv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 Perintah ini memasang CLI tanpa layanan, seperti [Homebrew](docs/release-channels.md). Di macOS, inisialisasi registri sebelum mengikuti [pengaturan LaunchAgent](docs/usage.md#macos-launchd).
 
-[Periksa versi yang terpasang](docs/quickstart.md#install-the-stable-release). Opsi Python `--version` tersedia pada build dari kode sumber yang lebih baru; rilis v0.3.0 yang ditetapkan sebelumnya belum memiliki opsi tersebut.
+[Periksa versi yang terpasang](docs/quickstart.md#install-the-stable-release). Opsi Python `--version` tersedia pada build dari kode sumber yang lebih baru; rilis v0.3.0 yang telah diterbitkan belum memiliki opsi tersebut.
 
 [Jalankan registri privat Anda sendiri](docs/quickstart.md#start-your-own-registry) · [Tambahkan skill pertama Anda](docs/quickstart.md#quickstart)
 

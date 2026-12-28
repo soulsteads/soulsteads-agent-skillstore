@@ -33,9 +33,9 @@ The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for bro
 
 ## Quickstart
 
-The [source build](docs/quickstart.md#install-from-source) and [container](docs/containers.md) now run the Rust CLI and service. The stable installer below keeps using the last published Python build.
+The [source build](docs/quickstart.md#install-from-source) and [container](docs/containers.md) now run the Rust CLI and service. The root installer selects the latest published stable GitHub release; the verified v0.3.0 release is the Python build.
 
-**Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need Python 3.11+, `curl`, and `uv`.
+**Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need `curl` and, for the published Python v0.3.0 release, Python 3.11+ and `uv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).
 
-[Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the pinned v0.3.0 release predates it.
+[Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the published v0.3.0 release predates it.
 
 For the Linux desktop app and `service` lifecycle commands, [install Skillstore
 from this source checkout](docs/quickstart.md#install-from-source).

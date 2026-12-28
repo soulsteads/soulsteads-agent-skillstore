@@ -4,6 +4,170 @@ umask 077
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "Required command not found: $1"; }
+require() { need "$1"; }
+
+# BEGIN Platform release-resolver.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# SPDX-License-Identifier: Apache-2.0
+# The published release is the authority for dynamic installs. No user-supplied
+# host, metadata endpoint, shell interpolation, arbitrary asset, or fallback.
+resolve_tag() {
+  local endpoint response effective code
+  if [[ -n $version ]]; then
+    endpoint="$base/releases/tag/$version"
+  else
+    endpoint="$base/releases/latest"
+  fi
+  response=$(curl -q --fail --silent --show-error --head --location --max-redirs 5 \
+    --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 30 \
+    --output /dev/null --write-out '%{http_code}\t%{url_effective}' "$endpoint") \
+    || die 'Could not resolve the official published GitHub release.'
+  IFS=$'\t' read -r code effective <<< "$response"
+  [[ $code == 200 && $effective == "$base/releases/tag/"* ]] || die 'Unexpected published release location.'
+  tag=${effective#"$base/releases/tag/"}
+  [[ $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && ${#tag} -le 40 \
+    && $response == "$code"$'\t'"$base/releases/tag/$tag" ]] || die 'Expected a concrete numeric release tag.'
+  [[ -z $version || $version == "$tag" ]] || die 'Published tag differs from the requested version.'
+}
+
+fetch() {
+  local output=$1 limit=$2 duration=$3 url=$4 response code effective host
+  response=$(curl -q --fail --silent --show-error --location --max-redirs 5 \
+    --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$duration" \
+    --max-filesize "$limit" --output "$output" --write-out '%{http_code}\t%{url_effective}' "$url") \
+    || die 'GitHub download failed; no artifact was installed.'
+  IFS=$'\t' read -r code effective <<< "$response"
+  [[ $code == 200 && $effective == https://* ]] || die 'GitHub did not return a successful download.'
+  host=${effective#https://}
+  host=${host%%/*}
+  case "$host" in
+    github.com|release-assets.githubusercontent.com|objects.githubusercontent.com) ;;
+    *) die 'Unexpected GitHub release attachment location.';;
+  esac
+  [[ $(wc -c < "$output" | tr -d ' ') -le $limit ]] || die 'Release download exceeds the approved size.'
+}
+
+verify_checksum_manifest() {
+  local manifest=$1 row name sum count=0 seen=$'\n'
+  local pattern='^([a-f0-9]{64})  ([A-Za-z0-9_+.-]+)$'
+  digest=
+  # Product adapter supplies exact full payload names (never globs or guesses).
+  # Reject malformed lines, duplicates, unknown names, omitted payloads,
+  # incomplete final lines and a missing selected digest.
+  while true; do
+    row=
+    if ! IFS= read -r row; then
+      [[ -z $row ]] || die 'Incomplete SHA256SUMS line.'
+      break
+    fi
+    [[ $row =~ $pattern ]] || die 'Malformed SHA256SUMS line.'
+    sum=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
+    [[ $expected_names == *$'\n'"$name"$'\n'* ]] || die 'Unexpected SHA256SUMS payload.'
+    [[ $seen != *$'\n'"$name"$'\n'* ]] || die 'Duplicate SHA256SUMS payload.'
+    seen="$seen$name"$'\n'
+    count=$((count+1))
+    if [[ $name == "$asset" ]]; then digest=$sum; fi
+  done < "$manifest"
+  [[ $count == "$expected_count" && -n $digest ]] || die 'SHA256SUMS is missing the required release payloads.'
+}
+# END Platform release-resolver.sh
+
+# BEGIN Platform source-checkout.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# SPDX-License-Identifier: Apache-2.0
+# Source acquisition only. A generated product installer supplies fixed base,
+# source_verify, private work, die and require. The caller owns its lock,
+# build output, publication and any separately authorized setup.
+git_safe() { git -c credential.helper= -c submodule.recurse=false -c http.followRedirects=false "$@"; }
+
+resolve_source() {
+  local inherited_git ref branch
+  require git
+  # Discard inherited Git configuration/identity. A caller may be inside a
+  # checkout whose local URL rewrites differ from official source, or set
+  # TMPDIR inside that checkout.
+  for inherited_git in ${!GIT_@}; do unset "$inherited_git"; done
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+  export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_ASKPASS=/bin/false
+  export GIT_CEILING_DIRECTORIES="$work"
+  git_safe init -q --bare --template= "$work/lookup"
+  ref=$(git_safe -C "$work/lookup" ls-remote --refs "$base.git" refs/heads/main) || die 'Could not resolve official source.'
+  IFS=$'\t' read -r revision branch <<< "$ref"
+  [[ $revision =~ ^[a-f0-9]{40}$ && $branch == refs/heads/main && $ref == "$revision"$'\t'"$branch" ]] || die 'Invalid source revision.'
+}
+
+checkout_source() {
+  source_dir="$work/source"
+  [[ ${revision:-} =~ ^[a-f0-9]{40}$ && ! -e $source_dir && ! -L $source_dir ]] || die 'Invalid or already prepared source checkout.'
+  git_safe init -q --template= "$source_dir"
+  git_safe -C "$source_dir" remote add origin "$base.git"
+  git_safe -C "$source_dir" fetch --no-tags --depth=1 origin "$revision" || die 'Could not fetch the exact source revision.'
+  git_safe -C "$source_dir" checkout -q --detach "$revision" || die 'Could not check out official source.'
+  (
+    cd "$source_dir"
+    [[ $(git rev-parse HEAD) == "$revision" ]] || die 'Source revision mismatch.'
+    [[ -f build.sh && ! -L build.sh && -x build.sh ]] || die 'This source revision has no supported build.sh.'
+    [[ $(git ls-tree HEAD -- build.sh) == 100755\ blob\ *$'\tbuild.sh' ]] || die 'Source build entrypoint is not tracked.'
+  )
+}
+
+verify_source_checkout() (
+  cd "$source_dir"
+  [[ $(git rev-parse HEAD) == "$revision" ]] || die 'Source revision mismatch.'
+  # Existing reviewed consumers have exactly one canonical Platform submodule.
+  [[ $(git ls-tree -r HEAD | awk '$1 == "160000" {print $4}') == platform ]] || die 'Unexpected source submodules.'
+  [[ -f .gitmodules && ! -L .gitmodules ]] || die 'Missing canonical Platform submodule declaration.'
+  git config --no-includes --blob HEAD:.gitmodules -z --list |
+    cmp -s - <(printf '%s\0' $'submodule.platform.path\nplatform' \
+      $'submodule.platform.url\nhttps://github.com/soulsteads/soulsteads-platform') || die 'Unexpected source submodule URL.'
+  case "$source_verify" in
+    scripts/verify-platform.sh|scripts/verify-platform-source.sh|scripts/verify-platform-checkout.sh) ;;
+    *) die 'Unknown product source verification hook.';;
+  esac
+  [[ -f "$source_verify" && ! -L "$source_verify" ]] || die 'Missing source verification hook.'
+  entry=$(git ls-tree HEAD -- "$source_verify")
+  [[ $entry == 100755\ blob\ *$'\t'"$source_verify" || $entry == 100644\ blob\ *$'\t'"$source_verify" ]] || die 'Source verification hook is not a tracked regular file.'
+  bash "$source_verify"
+)
+# END Platform source-checkout.sh
+
+# BEGIN Platform version-probe.sh (3e17c0f9440ac65643f5184431249c865fe5781a)
+# SPDX-License-Identifier: Apache-2.0
+# Private staged executable probe. identity is a fixed reviewed adapter
+# literal. No publication or product initialization; caller owns diagnostics.
+probe_version() {
+  local executable=$1 expected=${2-} identity=${3:-$executables} reported probe_dir
+  version_probe_error=
+  verified_version=
+  probe_dir=$(mktemp -d "$work/version-home.XXXXXXXX") || {
+    version_probe_error='Could not prepare the private version check.'
+    return 1
+  }
+  # A checksum proves bytes, not compatibility. Run only --version with an
+  # isolated HOME and no inherited configuration, credentials or product env.
+  chmod 700 "$executable" || {
+    version_probe_error='Could not prepare the staged executable.'
+    return 1
+  }
+  reported=$(cd "$probe_dir" && env -i PATH="$PATH" HOME="$probe_dir" TMPDIR="$work" \
+    XDG_CONFIG_HOME="$probe_dir/.config" XDG_DATA_HOME="$probe_dir/.local/share" \
+    "$executable" --version 2>/dev/null) || {
+    version_probe_error='The verified executable cannot run on this system.'
+    return 1
+  }
+  if [[ -n $expected ]]; then
+    [[ $reported == "$identity $expected" ]] || {
+      version_probe_error='Executable version differs from the selected release.'
+      return 1
+    }
+  else
+    [[ $reported == "$identity "* && ${#reported} -le 128 && $reported != *$'\n'* ]] || {
+      version_probe_error='Source executable did not report the expected product identity.'
+      return 1
+    }
+  fi
+  verified_version=$reported
+}
+# END Platform version-probe.sh
+
 
 # Populated only in the installer generated from a qualified native asset set.
 # Empty pins keep the published v0.3.0 installation path intact.
@@ -21,13 +185,14 @@ prefix=${2:?absolute new installation prefix}
 case "$prefix" in /*) ;; *) exit 2 ;; esac
 [[ ! -e "$prefix" && ! -L "$prefix" ]]
 if [[ $channel == stable && -n $native_version ]]; then channel=native; fi
+if [[ $channel == python ]]; then channel=stable; fi
 case "$channel" in
     native)
         [[ -n $native_version ]] || { printf '%s\n' 'No pinned native stable release yet.' >&2; exit 2; }
         name=soulsteads-agent-skillstore; tag=v$native_version; version=$native_version ;;
     stable) name=soulsteads-agent-skillstore; tag=v0.3.0; version=${tag#v} ;;
     rust) name=soulsteads-agent-skillstore-rust; tag=rust-v0.2.0-beta.1; version=${tag#rust-v} ;;
-    *) printf 'Choose stable, rust or native\n' >&2; exit 2 ;;
+    *) printf 'Choose stable, python, rust or native\n' >&2; exit 2 ;;
 esac
 case "$(uname -s):$(uname -m)" in
     Linux:x86_64) platform=linux-amd64 ;;
@@ -130,10 +295,21 @@ SKILL
 main() {
 mode=cli
 installed_cli=''
+requested_version=''
+stage=''
+dynamic_native=false
+source_verify=scripts/verify-platform-checkout.sh
+base=https://github.com/soulsteads/soulsteads-agent-skillstore
 case "${1-}" in
   "") [[ $# == 0 ]] || die 'See --help.' ;;
+  --version)
+    [[ $# == 2 && $2 =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && ${#2} -le 40 ]] || die 'Expected --version vX.Y.Z.'
+    requested_version=$2
+    [[ -z $native_version || $requested_version == "v$native_version" ]] || die 'This generated native installer is pinned to its published version; use the root installer for another version.'
+    ;;
+  --source) [[ $# == 1 ]] || die 'See --help.'; mode=source ;;
   --channel)
-    [[ $# == 4 && $3 == --prefix && -n $2 && -n $4 ]] || die 'Specify --channel stable|rust|native --prefix PATH. See --help.'
+    [[ $# == 4 && $3 == --prefix && -n $2 && -n $4 ]] || die 'Specify --channel stable|python|rust|native --prefix PATH. See --help.'
     install_prefix "$2" "$4"
     return
     ;;
@@ -149,19 +325,22 @@ case "${1-}" in
   -h|--help)
     [[ $# == 1 ]] || die 'See --help.'
     cat <<'HELP'
-Usage: bash install.sh [--demo | --installed | {--service | --prepare-service} [--installed-cli /path/to/soulsteads-skillstore]]
-       bash install.sh --channel stable|rust|native --prefix /absolute/new-prefix
+Usage: bash install.sh [--version vX.Y.Z | --source | --demo | --installed | {--service | --prepare-service} [--installed-cli /path/to/soulsteads-skillstore]]
+       bash install.sh --channel stable|python|rust|native --prefix /absolute/new-prefix
 
-Install the stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
+Install the latest stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
 without cloning or building. No registry is created and no service is started by default.
 Requires curl and network access. The legacy Python release also requires
 Python 3.11+ and uv. Native archives require tar and shasum.
 
+  --version vX.Y.Z   Select an exact supported stable release (CLI only).
+  --source           Build official main with its native build.sh (CLI only).
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
 
 For a separate new installation prefix:
-  --channel stable --prefix PATH  Install the published stable package (Python 3.12 for the legacy wheel archive).
+  --channel stable --prefix PATH  Install the pinned package (Python 3.12 for the legacy wheel archive).
+  --channel python --prefix PATH  Install the historical Python v0.3.0 compatibility package.
   --channel rust --prefix PATH    Install the separate Rust preview package.
   --channel native --prefix PATH  Install a qualified pinned native stable package (if available).
   The prefix must be absolute and must not already exist. These modes do not start a service.
@@ -200,22 +379,31 @@ case "$platform" in
 esac
 [[ $mode == demo || $EUID != 0 ]] || die 'Install Skillstore as your normal user, without sudo.'
 version=${native_version:-0.3.0}
-if [[ -n $native_version ]]; then
+native_target() {
   case "$platform:$(uname -m)" in
-    Linux:x86_64) target=linux-amd64; expected=$native_linux_amd64 ;;
-    Linux:aarch64|Linux:arm64) target=linux-arm64; expected=$native_linux_arm64 ;;
-    Darwin:x86_64) target=macos-x86_64; expected=$native_macos_x86_64 ;;
-    Darwin:arm64) target=macos-arm64; expected=$native_macos_arm64 ;;
+    Linux:x86_64) target=linux-amd64 ;;
+    Linux:aarch64|Linux:arm64) target=linux-arm64 ;;
+    Darwin:x86_64) target=macos-x86_64 ;;
+    Darwin:arm64) target=macos-arm64 ;;
     *) die 'Unsupported native Skillstore platform.' ;;
   esac
-  [[ $expected =~ ^[0-9a-f]{64}$ ]] || die 'Missing native release checksum.'
   if [[ $platform == Linux ]]; then
-    minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]{1,4})?$'
+    minimum='^glibc ([0-9]{1,4})\.([0-9]{1,4})(\.[0-9]+)?$'
     libc=$(LC_ALL=C getconf GNU_LIBC_VERSION 2>/dev/null) || die 'Linux requires glibc 2.39 or later.'
     [[ $libc =~ $minimum ]] &&
       (( 10#${BASH_REMATCH[1]} > 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} >= 39) )) ||
       die 'Linux requires glibc 2.39 or later.'
   fi
+}
+if [[ -n $native_version && $mode != source ]]; then
+  native_target
+  case "$target" in
+    linux-amd64) expected=$native_linux_amd64 ;;
+    linux-arm64) expected=$native_linux_arm64 ;;
+    macos-x86_64) expected=$native_macos_x86_64 ;;
+    macos-arm64) expected=$native_macos_arm64 ;;
+  esac
+  [[ $expected =~ ^[0-9a-f]{64}$ ]] || die 'Missing native release checksum.'
 fi
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 suite="$HOME/.soulsteads"
@@ -256,6 +444,40 @@ if [[ -n $native_version ]]; then cli="$work/native/bin/soulsteads-skillstore"; 
 registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
+
+# Check the path before initializing a registry that a retry cannot replace.
+# The CLI still opens each directory without following links and creates the
+# unit exclusively. This check does not create or remove any directories.
+check_unit_destination() {
+  local rest=${1#/} parent=/ part next
+  [[ $1 != */../* ]] || die "Service unit path must not contain '..': $1"
+  while [[ $rest == */* ]]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    [[ -n $part && $part != . ]] || continue
+    next=${parent%/}/$part
+    [[ ! -L $next ]] || die "Service unit path must not traverse a symbolic link: $next"
+    [[ -e $next ]] || break
+    [[ -d $next && -r $next && -x $next ]] || die "Cannot open service unit directory: $next"
+    parent=$next
+  done
+  [[ -w $parent ]] || die "Cannot write service unit under $parent"
+}
+
+if [[ $service == true ]]; then
+  check_unit_destination "$unit"
+  for path in "$unit" "$registry" "$token_file" "$reviewer_token"; do
+    [[ ! -e $path && ! -L $path ]] || die "Refusing to replace existing Skillstore setup: $path."
+  done
+  if [[ $mode == service ]]; then
+    need systemctl
+    systemctl --user show-environment >/dev/null 2>&1 ||
+      die 'No usable systemd user manager. Run from a Linux login session, or use --prepare-service to install without starting.'
+    if systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
+      die 'A user unit is already loaded; refusing to make another.'
+    fi
+  fi
+fi
 
 reuse=false
 if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
@@ -340,50 +562,80 @@ CHECK
     fi
   fi
   reuse=true
+elif [[ $mode == source ]]; then
+  need git
+  need cargo
+  need python3
+  need shasum
 elif [[ -n $native_version ]]; then
   need curl
   need tar
   need shasum
 else
   need curl
-  need python3
-  need uv
-  python=$(command -v python3)
-  "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
-    die 'Python 3.11 or newer is required.'
+  need shasum
+  if [[ $mode != demo ]]; then
+    for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
+      [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
+    done
+  fi
+  stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  version=$requested_version
+  resolve_tag
+  version=${tag#v}
+  fetch "$stage/SHA256SUMS" 65536 30 "$base/releases/download/$tag/SHA256SUMS"
+  case "$tag" in
+    v0.2.0|v0.3.0)
+      asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
+      names=("$asset" "soulsteads_agent_skillstore-$version.tar.gz")
+      if [[ $tag == v0.3.0 ]]; then
+        names+=("soulsteads-agent-skillstore-$version-linux-amd64.tar.gz"
+          "soulsteads-agent-skillstore-$version-linux-arm64.tar.gz"
+          "soulsteads-agent-skillstore-$version-macos-arm64.tar.gz"
+          "soulsteads-agent-skillstore-$version-macos-x86_64.tar.gz"
+          "soulsteads-agent-skillstore_${version}_all.deb" "soulsteads-agent-skillstore.rb")
+      fi
+      ;;
+    *)
+      # Numeric stable releases after the historical wheel family must match
+      # the separately reviewed native release collector exactly. No preview
+      # tag or partial/wheel fallback is accepted.
+      [[ $version =~ ^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})$ ]] || die 'Invalid native stable version.'
+      (( 10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} > 3 ||
+         (10#${BASH_REMATCH[2]} == 3 && 10#${BASH_REMATCH[3]} > 0) )) ||
+        die 'No supported native stable release at or before v0.3.0.'
+      native_target
+      bundle="soulsteads-agent-skillstore-$version-$target"
+      asset="$bundle.tar.gz"
+      names=("soulsteads-agent-skillstore-$version-linux-amd64.tar.gz"
+        "soulsteads-agent-skillstore-$version-linux-arm64.tar.gz"
+        "soulsteads-agent-skillstore-$version-macos-arm64.tar.gz"
+        "soulsteads-agent-skillstore-$version-macos-x86_64.tar.gz"
+        "soulsteads-agent-skillstore_${version}_amd64.deb"
+        "soulsteads-agent-skillstore_${version}_arm64.deb"
+        "install.sh" "install-prefix.sh" "soulsteads-agent-skillstore.rb")
+      native_version=$version
+      dynamic_native=true
+      ;;
+  esac
+  expected_count=${#names[@]}
+  expected_names=$'\n'
+  for name in "${names[@]}"; do expected_names+="$name"$'\n'; done
+  verify_checksum_manifest "$stage/SHA256SUMS"
+  expected=$digest
+  if [[ -n $native_version ]]; then
+    need tar
+  else
+    need python3
+    need uv
+    python=$(command -v python3)
+    "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+      die 'Python 3.11 or newer is required.'
+  fi
 fi
 
-# Check the path before initializing a registry that a retry cannot replace.
-# The CLI still opens each directory without following links and creates the
-# unit exclusively. This check does not create or remove any directories.
-check_unit_destination() {
-  local rest=${1#/} parent=/ part next
-  [[ $1 != */../* ]] || die "Service unit path must not contain '..': $1"
-  while [[ $rest == */* ]]; do
-    part=${rest%%/*}
-    rest=${rest#*/}
-    [[ -n $part && $part != . ]] || continue
-    next=${parent%/}/$part
-    [[ ! -L $next ]] || die "Service unit path must not traverse a symbolic link: $next"
-    [[ -e $next ]] || break
-    [[ -d $next && -r $next && -x $next ]] || die "Cannot open service unit directory: $next"
-    parent=$next
-  done
-  [[ -w $parent ]] || die "Cannot write service unit under $parent"
-}
-
-if [[ $service == true ]]; then
-  check_unit_destination "$unit"
-  for path in "$unit" "$registry" "$token_file" "$reviewer_token"; do
-    [[ ! -e $path && ! -L $path ]] || die "Refusing to replace existing Skillstore setup: $path."
-  done
-  if [[ $mode == service ]]; then
-    need systemctl
-    systemctl --user show-environment >/dev/null 2>&1 ||
-      die 'No usable systemd user manager. Run from a Linux login session, or use --prepare-service to install without starting.'
-    if systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
-      die 'A user unit is already loaded; refusing to make another.'
-    fi
+if [[ $mode == service ]]; then
     if [[ -n $native_version || ${native_launcher:-false} == true ]]; then
       # A failed bind check must not leave a new installation behind.
       need ss
@@ -395,7 +647,6 @@ if [[ $service == true ]]; then
       "$python" -c 'import socket; socket.create_server(("127.0.0.1", 8765)).close()' 2>/dev/null ||
         die 'Port 8765 is in use or cannot be bound. Nothing installed.'
     fi
-  fi
 fi
 
 if [[ $reuse == true ]]; then
@@ -409,38 +660,67 @@ else
       [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
     done
   fi
-  stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
-  trap 'rm -rf -- "$stage"' EXIT
-  if [[ -n $native_version ]]; then
+  if [[ -z ${stage:-} ]]; then
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-release.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+  fi
+  if [[ $mode == source ]]; then
+    (
+      # Shared acquisition keeps its work private; the outer work is the
+      # permanent product directory and is not claimed until build succeeds.
+      work=$stage
+      resolve_source
+      checkout_source
+      [[ -f "$source_dir/rust/Cargo.lock" && ! -L "$source_dir/rust/Cargo.lock" &&
+         $(git_safe -C "$source_dir" ls-tree HEAD -- rust/Cargo.lock) == 100644\ blob\ *$'\trust/Cargo.lock' ]] || die 'Missing tracked native source lock.'
+      verify_source_checkout
+      mkdir -m700 "$stage/built"
+      (
+        cd "$source_dir"
+        ./build.sh --install-dir "$stage/built"
+        [[ -z $(git status --porcelain --untracked-files=no) ]] || die 'Source build changed tracked files.'
+      )
+      candidate="$stage/built/soulsteads-skillstore"
+      [[ -f $candidate && ! -L $candidate && -x $candidate && -s $candidate ]] || die 'Source build did not produce the expected native executable.'
+      shopt -s nullglob dotglob
+      entries=("$stage/built"/*)
+      [[ ${#entries[@]} == 1 ]] || die 'Source build produced unexpected install entries.'
+      probe_version "$candidate" '' skillstore-rust || die "$version_probe_error"
+      "$candidate" --help >/dev/null
+      printf 'Source revision: %s (%s)\n' "$revision" "$verified_version"
+    )
+  elif [[ -n $native_version ]]; then
     bundle="soulsteads-agent-skillstore-$version-$target"
     asset="$bundle.tar.gz"
-  else
-    asset="soulsteads_agent_skillstore-$version-py3-none-any.whl"
-    expected='70efbbc1ad1e16b1449aa57c8b2a346a86666d14230c26d616aeb3e4e1d83e82'
-  fi
-  curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
-      --connect-timeout 15 --max-time 90 \
-      "https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/v$version/$asset" \
-      --output "$stage/$asset"
-  if [[ -n $native_version ]]; then
+    if [[ $dynamic_native == true ]]; then
+      fetch "$stage/$asset" 268435456 300 "$base/releases/download/v$version/$asset"
+    else
+      # Preserve the immutable generated-release download and smoke contract.
+      curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+          --connect-timeout 15 --max-time 90 "$base/releases/download/v$version/$asset" \
+          --output "$stage/$asset"
+    fi
     actual=$(shasum -a 256 < "$stage/$asset")
     [[ ${actual%% *} == "$expected" ]] || die 'Native archive checksum mismatch.'
     tar -xzf "$stage/$asset" -C "$stage"
     candidate="$stage/$bundle/bin/soulsteads-skillstore"
-    [[ $("$candidate" --version) == "skillstore-rust $version" &&
-       $("$stage/$bundle/bin/skillstore" --version) == "skillstore-rust $version" ]] ||
-      die 'Unexpected native Skillstore version.'
+    if [[ $dynamic_native == true ]]; then
+      (
+        work=$stage
+        probe_version "$candidate" "$version" skillstore-rust || die "$version_probe_error"
+        probe_version "$stage/$bundle/bin/skillstore" "$version" skillstore-rust || die "$version_probe_error"
+      )
+      chmod 755 "$candidate" "$stage/$bundle/bin/skillstore"
+    else
+      [[ $("$candidate" --version) == "skillstore-rust $version" &&
+         $("$stage/$bundle/bin/skillstore" --version) == "skillstore-rust $version" ]] ||
+        die 'Unexpected native Skillstore version.'
+    fi
     "$candidate" --help >/dev/null
   else
-    "$python" - "$stage/$asset" "$expected" <<'PY'
-import hashlib
-import sys
-
-with open(sys.argv[1], "rb") as artifact:
-    actual = hashlib.file_digest(artifact, "sha256").hexdigest()
-if actual != sys.argv[2]:
-    sys.exit("Release wheel checksum mismatch; refusing to install.")
-PY
+    fetch "$stage/$asset" 268435456 90 "$base/releases/download/$tag/$asset"
+    actual=$(shasum -a 256 < "$stage/$asset")
+    [[ ${actual%% *} == "$digest" ]] || die 'Release wheel checksum mismatch; refusing to install.'
     # Resolve and fetch before claiming the permanent path. Keep uv's cache
     # private to this invocation, even when persistent caching is disabled.
     staged_uv() {
@@ -457,12 +737,15 @@ PY
     printf 'Private Skillstore directory: %s\n' "$work"
   fi
   work=$(cd "$work" && pwd -P)
-  if [[ -n $native_version ]]; then
+  if [[ $mode == source ]]; then
+    mkdir -m700 "$work/native" "$work/native/bin"
+    cli="$work/native/bin/soulsteads-skillstore"
+    install -m755 "$stage/built/soulsteads-skillstore" "$cli"
+    ln -s soulsteads-skillstore "$work/native/bin/skillstore"
+  elif [[ -n $native_version ]]; then
     cli="$work/native/bin/soulsteads-skillstore"
     mv -- "$stage/$bundle" "$work/native"
     rm -- "$stage/$asset"
-    rmdir -- "$stage"
-    trap - EXIT
   else
     cli="$work/venv/bin/soulsteads-skillstore"
     # Console scripts embed their final interpreter path. Install there from
@@ -472,6 +755,11 @@ PY
        ! staged_uv --offline pip install --python "$work/venv/bin/python" --link-mode copy "$work/$asset"; then
       die "Could not finish the local installation. No launcher was linked. Inspect $work and move this new directory aside before retrying."
     fi
+    metadata=$(staged_uv --offline pip show --python "$work/venv/bin/python" soulsteads-agent-skillstore)
+    [[ $(printf '%s\n' "$metadata" | grep '^Name: ') == 'Name: soulsteads-agent-skillstore' &&
+       $(printf '%s\n' "$metadata" | grep '^Version: ') == "Version: $version" ]] || die 'Installed wheel identity does not match release.'
+    "$cli" --help >/dev/null
+    "$work/venv/bin/skillstore" --help >/dev/null
   fi
   if [[ $mode == demo ]]; then
     run_demo "$cli" "$work" "$mode"
@@ -491,7 +779,7 @@ else
     *) printf 'To use the CLI by name in this shell: export PATH=%q:$PATH\n' "$bin" ;;
   esac
 fi
-if [[ $mode == cli ]]; then
+if [[ $mode == cli || $mode == source ]]; then
   printf 'No registry or service was started. To set up your own registry: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md#start-your-own-registry\n'
   printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"
   return 0

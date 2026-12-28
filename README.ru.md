@@ -45,7 +45,7 @@
 
 ## Быстрый старт
 
-**Linux:** чтобы установить Skillstore и запустить его приватную пользовательскую службу, выполните команду в сеансе входа systemd. Понадобятся Python 3.11+, `curl` и `uv`.
+**Linux:** чтобы установить Skillstore и запустить его приватную пользовательскую службу, выполните команду в сеансе входа systemd. Понадобится `curl`, а для опубликованного выпуска Python v0.3.0 также Python 3.11+ и `uv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 Команда устанавливает CLI без службы, как и [Homebrew](docs/release-channels.md). В macOS инициализируйте реестр, прежде чем переходить к [настройке LaunchAgent](docs/usage.md#macos-launchd).
 
-[Проверьте установленную версию](docs/quickstart.md#install-the-stable-release). Опция Python `--version` доступна в более новых сборках из исходного кода; зафиксированный выпуск v0.3.0 вышел раньше неё.
+[Проверьте установленную версию](docs/quickstart.md#install-the-stable-release). Опция Python `--version` доступна в более новых сборках из исходного кода; опубликованный выпуск v0.3.0 вышел раньше неё.
 
 [Запустите собственный приватный реестр](docs/quickstart.md#start-your-own-registry) · [Добавьте первый навык](docs/quickstart.md#quickstart)
 

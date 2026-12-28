@@ -45,7 +45,7 @@ O [catálogo no navegador](docs/usage.md#browse-the-registry-in-a-browser) serve
 
 ## Início rápido
 
-**Linux:** para instalar o Skillstore e iniciar seu serviço privado de usuário, execute o comando abaixo em uma sessão de login com systemd. Você precisará de Python 3.11+, `curl` e `uv`.
+**Linux:** para instalar o Skillstore e iniciar seu serviço privado de usuário, execute o comando abaixo em uma sessão de login com systemd. Você precisará de `curl` e, para o release Python v0.3.0 publicado, Python 3.11+ e `uv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 Isso instala a CLI sem serviço, assim como o [Homebrew](docs/release-channels.md). No macOS, inicialize seu registro antes de seguir a [configuração do LaunchAgent](docs/usage.md#macos-launchd).
 
-[Verifique a versão instalada](docs/quickstart.md#install-the-stable-release). A opção `--version` do Python está disponível em builds mais recentes a partir do código-fonte; o release fixado v0.3.0 é anterior a ela.
+[Verifique a versão instalada](docs/quickstart.md#install-the-stable-release). A opção `--version` do Python está disponível em builds mais recentes a partir do código-fonte; o release publicado v0.3.0 é anterior a ela.
 
 [Inicie seu próprio registro privado](docs/quickstart.md#start-your-own-registry) · [Adicione sua primeira habilidade](docs/quickstart.md#quickstart)
 

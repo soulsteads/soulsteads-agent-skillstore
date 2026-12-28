@@ -45,7 +45,7 @@
 
 ## クイックスタート
 
-**Linux：** Skillstore をインストールし、プライベートなユーザーサービスを起動するには、systemd のログインセッションで次のコマンドを実行します。Python 3.11+、`curl`、`uv` が必要です。
+**Linux：** Skillstore をインストールし、プライベートなユーザーサービスを起動するには、systemd のログインセッションで次のコマンドを実行します。`curl` が必要です。公開済みの Python v0.3.0 には Python 3.11+ と `uv` も必要です。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
@@ -61,7 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 これは [Homebrew](docs/release-channels.md) と同じく、サービスなしで CLI をインストールします。macOS では、レジストリを初期化してから [LaunchAgent の設定](docs/usage.md#macos-launchd)を行ってください。
 
-[インストールしたバージョンを確認](docs/quickstart.md#install-the-stable-release)します。Python の `--version` オプションは新しいソースビルドで利用できますが、固定された v0.3.0 リリースにはまだ含まれていません。
+[インストールしたバージョンを確認](docs/quickstart.md#install-the-stable-release)します。Python の `--version` オプションは新しいソースビルドで利用できますが、公開済みの v0.3.0 リリースにはまだ含まれていません。
 
 [自分専用のプライベートレジストリを起動](docs/quickstart.md#start-your-own-registry) · [最初のスキルを追加](docs/quickstart.md#quickstart)
 

@@ -38,25 +38,35 @@ To return to the earlier version, stop the native listener, preserve newer state
 
 ## Install the stable release
 
-On Linux or macOS, run this as your own user. You'll need Python 3.11+, `curl`, `uv`, and network access to GitHub and the Python package index.
+On Linux or macOS, run this as your own user. You will need Bash, `curl`, and `shasum`. The verified published Python v0.3.0 release also needs Python 3.11+, `uv`, and network access to the Python package index. A qualified native stable release uses `tar` and needs no Python or uv.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
-This installs the checksum-pinned stable v0.3.0 CLI in your private data
-directory and links both command names into `~/.soulsteads/bin`. If that directory
+This selects the latest stable GitHub release, verifies its complete published checksum manifest and selected package, installs into your private directory, and links both command names into `~/.soulsteads/bin`. The verified v0.3.0 release is Python; the separate Rust preview is never selected by default. If that directory
 isn't on your PATH, follow the printed instruction. No registry, tokens,
 or background service are created by this command. For Homebrew and platform
 packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
+
+### Select a version or build from source
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.3.0
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --source
+```
+
+The first command explicitly selects the historical stable Python package. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling). Neither replaces an existing installation, starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
 
 ### Verify the installed CLI version
 
 For a newer Python build that includes this change, run
 `soulsteads-skillstore --version` (or `skillstore --version`) to check the
 installed package version offline. Neither a registry nor a token is required.
-The published v0.3.0 wheel predates this option; the no-clone installers keep
-using that verified wheel until the next stable release is published. For the
+The published v0.3.0 wheel predates this option; its installer verifies installed package metadata instead. A native release reports its version directly. For the
 separate Rust preview, use `soulsteads-skillstore-rust --version`.
 
 ## Start your own registry
@@ -70,8 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 
 ### Sign in to the new registry
 
-If the Bash installer already installed the stable CLI (under the new private directory), this reuses it without downloading packages or creating
-another environment. The installer prints the new registry's address
+If the Bash installer already installed the Python v0.3.0 stable CLI, this reuses it without downloading packages or creating another environment. For an existing native installation from the dynamic root installer or source, add `--installed-cli "$HOME/.soulsteads/bin/soulsteads-skillstore"` to explicitly select that trusted native CLI. The installer prints the new registry's address
 (`http://127.0.0.1:8765/`) and separate
 mode-0600 agent and reviewer token files. Open the URL on the same computer,
 enter the reviewer token, and choose **Connect**. Start adding your own
