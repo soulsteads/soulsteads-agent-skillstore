@@ -661,12 +661,13 @@ url = "https://git.example.org/docs/skills.git"
 revision = "refs/tags/v1.0.0"
 ```
 
-Save this as an owner-only file (for example, mode `0600`) and set
-`SKILLSTORE_GIT_SOURCES_FILE` to its absolute path. `git-sources` lists the
-configured names, URLs and refs without opening a registry or contacting Git.
+Save this as an owner-only file (mode `0600`) under your Soulsteads
+Skillstore directory, and set `SKILLSTORE_GIT_SOURCES_FILE` to its absolute
+path. `git-sources` lists the configured names, URLs and refs without opening
+a registry or contacting Git.
 
 ```sh
-export SKILLSTORE_GIT_SOURCES_FILE="$HOME/.config/skillstore/git-sources.toml"
+export SKILLSTORE_GIT_SOURCES_FILE="$HOME/.soulsteads/skillstore/git-sources.toml"
 soulsteads-skillstore git-sources
 soulsteads-skillstore --store REGISTRY --actor contributor submit-git skills/demo-skill 1.0.0 \
   --git-source team
