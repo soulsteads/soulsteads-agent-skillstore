@@ -4,7 +4,7 @@
 
 本页是英文 README 的完整译文；[英文版](README.md)为准。文档已翻译，应用界面和命令不变。
 
-<!-- English source: README.md at d7f83c5b1ce7a54afb6b13469d55453d3ab1ffbc (blob 24e805e61e6783d69f81f6697a16bdccdf52a6a5). -->
+<!-- English source: README.md at d7f83c5b1ce7 (blob 24e805e61e67). -->
 
 ![Agent Skillstore — 采用技能之前先进行审核。](assets/masthead.svg)
 
@@ -44,16 +44,6 @@
 <a name="quickstart"></a>
 
 ## 快速开始
-
-**Linux：** 要安装 Skillstore 并启动其私有用户服务，请在 systemd 登录会话中运行以下命令。需要 `curl`。已发布的 Python v0.3.0 还需要 Python 3.11+ 和 `uv`。
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
-```
-
-打开命令打印出的 URL，使用私有文件中的审核者令牌登录。注册库初始为空，可以添加你的技能。已通过 Homebrew 安装？[复用该 CLI 来运行服务](docs/quickstart.md#use-a-homebrew-installed-cli)。
-
-**仅安装 CLI（Linux 或 macOS）：**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash

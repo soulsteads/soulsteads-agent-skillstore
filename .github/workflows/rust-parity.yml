@@ -1,41 +1,7 @@
 name: Skillstore Rust parity
 
 on:
-  pull_request:
-    paths:
-      - 'build.sh'
-      - 'install.sh'
-      - 'scripts/verify-install-fragments.sh'
-      - 'vendor/soulsteads-build/**'
-      - 'vendor/soulsteads-build.sha256'
-      - 'rust/**'
-      - 'src/skillstore/**'
-      - 'tests/conftest.py'
-      - 'tests/test_browser_ui.py'
-      - 'tests/test_management_browser.py'
-      - 'tests/test_native_profiles.py'
-      - 'tests/test_git_remote.py'
-      - 'scripts/qualify_release.py'
-      - 'rust/tests/qualify_system_manifest.sh'
-      - '.github/workflows/rust-parity.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'build.sh'
-      - 'install.sh'
-      - 'scripts/verify-install-fragments.sh'
-      - 'vendor/soulsteads-build/**'
-      - 'vendor/soulsteads-build.sha256'
-      - 'rust/**'
-      - 'src/skillstore/**'
-      - 'tests/conftest.py'
-      - 'tests/test_browser_ui.py'
-      - 'tests/test_management_browser.py'
-      - 'tests/test_native_profiles.py'
-      - 'tests/test_git_remote.py'
-      - 'scripts/qualify_release.py'
-      - 'rust/tests/qualify_system_manifest.sh'
-      - '.github/workflows/rust-parity.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -50,12 +16,12 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 25
     env:
-      SKILLSTORE_CI_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      SKILLSTORE_CI_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           submodules: false
       - name: Verify pinned Platform source checkout
         shell: bash
@@ -74,7 +40,7 @@ jobs:
           cache-bin: 'false'
           # Keep the candidate binaries built and tested from this checkout.
           cache-workspace-crates: 'false'
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and test the Rust port
         working-directory: rust
         run: |

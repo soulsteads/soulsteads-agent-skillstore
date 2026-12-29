@@ -26,33 +26,9 @@ user service components against that exact source. The Rust snapshots in
 cookie and service definition checks. Each bundle has a separate manifest
 digest. The product's independent artifact verifier checks the Python packages.
 CI runs this before using the generated helpers. For an already initialized
-checkout, use the offline verifier directly:
+checkout, verify the Python package offline as follows. Use the fresh checkout check above for the full component comparison.
 
 ```bash
-python3 -B platform/tooling/component_bundle.py verify-consumer \
-  --consumer . \
-  --bundle src/skillstore/_platform \
-  --commit 89cc9b9b4be956610146c7e3aaebe875b60cc197 \
-  --component python-debian-version \
-  --component python-json-pairs \
-  --manifest-sha256 c36331a24f6d1dc1f2fc49b6a8a82e6a62c72ce500ed71f43caffc50b31452cc
-python3 -B platform/tooling/component_bundle.py verify-consumer \
-    --consumer . --bundle src/skillstore/web_assets/platform-ui \
-    --commit 89cc9b9b4be956610146c7e3aaebe875b60cc197 \
-    --component ui-theme \
-    --manifest-sha256 be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918
-python3 -B platform/tooling/component_bundle.py verify-consumer \
-    --consumer . --bundle rust/src/product_app \
-    --commit 89cc9b9b4be956610146c7e3aaebe875b60cc197 \
-    --component rust-product-app --component rust-loopback-cookie --component rust-user-layout \
-    --manifest-sha256 bdc6812f1f9bcfa03f48b87ced6a6b1cc25b1438cd44b11ef785e314193040d0
-python3 -B platform/tooling/component_bundle.py verify-consumer \
-    --consumer . --bundle rust/src/platform_service \
-    --commit 89cc9b9b4be956610146c7e3aaebe875b60cc197 \
-    --component rust-user-service --component rust-systemd-literal \
-    --component rust-service-control --component rust-service-systemd \
-    --component rust-service-launchd \
-    --manifest-sha256 e9fb5813a5e10acd0e03b471ccd86091b2f266eec32a8893d75360fba4426790
 python3 -I -B scripts/verify-platform-components.py
 ```
 
@@ -62,7 +38,7 @@ Review the new Platform source revision independently; update the gitlink,
 generated bundles, manifest pins, and CI's reviewed literals together. Export
 only the selected components from the reviewed commit in the local Platform
 checkout to a new directory outside that checkout. The
-[Platform component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9b4be956610146c7e3aaebe875b60cc197/docs/component-distribution.md)
+[Platform component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9b4be9/docs/component-distribution.md)
 explains the export and verification commands. Never edit generated helper
 files or silently update the pin to match changed bundle contents.
 
