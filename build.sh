@@ -3,8 +3,16 @@ set -euo pipefail
 root=$(cd -P -- "$(dirname -- "$0")" && pwd)
 (
     cd "$root/vendor"
-    printf '%s  %s\n' '4b3dcabaee0ef58d5ce4a9ffea8c30dd4b685110c2cfbe6e6a458d7e176138b1' soulsteads-build.sha256 | shasum -a 256 -c - >/dev/null
-    shasum -a 256 -c soulsteads-build.sha256 >/dev/null
+    if command -v sha256sum >/dev/null 2>&1; then
+        checksum=(sha256sum)
+    elif command -v shasum >/dev/null 2>&1; then
+        checksum=(shasum -a 256)
+    else
+        printf '%s\n' 'Build verification requires sha256sum or shasum.' >&2
+        exit 1
+    fi
+    printf '%s  %s\n' '4b3dcabaee0ef58d5ce4a9ffea8c30dd4b685110c2cfbe6e6a458d7e176138b1' soulsteads-build.sha256 | "${checksum[@]}" -c - >/dev/null
+    "${checksum[@]}" -c soulsteads-build.sha256 >/dev/null
 )
 source "$root/vendor/soulsteads-build/build-common.sh"
 source "$root/vendor/soulsteads-build/build-python.sh"
