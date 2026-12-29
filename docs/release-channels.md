@@ -1,5 +1,10 @@
 # Skillstore GitHub release channels
 
+Routine PRs run the preflight. Use the manual package and parity workflows
+for Linux and macOS qualification. Dispatch the release-channel workflow to
+collect the platform archives for the selected channel before staging them
+for publication.
+
 ## Choose a channel
 
 The currently published stable Skillstore release is Python `v0.3.0`. The root installer follows the latest qualified stable GitHub release; the new native stable channel is selected only after its numeric release is published and matches the complete native manifest. Its wheel and source distribution continue to support
