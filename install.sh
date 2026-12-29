@@ -819,6 +819,20 @@ else
   ln -s "${cli%/*}/skillstore" "$bin/skillstore"
 fi
 
+# Guidance only: this never opens a window or starts a listener. The legacy
+# Python release and macOS packages must not be advertised as native apps.
+print_native_app_next() {
+  local launcher=$1 app_help
+  [[ $platform == Linux &&
+     ( -n $native_version || $mode == source || ${native_launcher:-false} == true ) ]] || return 0
+  if app_help=$("$launcher" app --help 2>/dev/null) &&
+     [[ $app_help == *'Usage: skillstore-rust app '* ]]; then
+    printf 'Optional Linux native window (after registry setup and desktop helper installation):\n'
+    printf '  %q app\n' "$launcher"
+    printf 'Desktop prerequisites: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md#open-the-linux-desktop-app\n'
+  fi
+}
+
 if [[ $reuse == true ]]; then
   printf 'Reusing installed Skillstore CLI: %s\n' "$cli"
 else
@@ -830,6 +844,7 @@ else
 fi
 if [[ $mode == cli || $mode == source ]]; then
   printf 'No registry or service was started. To set up your own registry: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md#start-your-own-registry\n'
+  print_native_app_next "$bin/soulsteads-skillstore"
   printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"
   return 0
 fi
@@ -859,6 +874,11 @@ if [[ $mode == service ]]; then
   printf 'Open the catalog and enter the private token from the reviewer token file. The registry is ready for your skills.\n'
 else
   printf 'Installed without starting. To start: systemctl --user daemon-reload && systemctl --user enable --now soulsteads-agent-skillstore.service\n'
+fi
+if [[ $reuse == true ]]; then
+  print_native_app_next "$cli"
+else
+  print_native_app_next "$bin/soulsteads-skillstore"
 fi
 printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"
 }

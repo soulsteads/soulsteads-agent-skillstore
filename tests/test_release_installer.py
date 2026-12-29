@@ -170,12 +170,22 @@ fi
             "install.sh", "install-prefix.sh", "soulsteads-agent-skillstore.rb",
         ]
 
-    def prepare(self, target, version="0.4.0"):
+    def prepare(self, target, version="0.4.0", *, app=False):
         asset = f"soulsteads-agent-skillstore-0.4.0-{target}.tar.gz"
         bundle = self.root / asset.removesuffix(".tar.gz")
         (bundle / "bin").mkdir(parents=True, exist_ok=True)
         for name in ("soulsteads-skillstore", "skillstore"):
-            InstallerTests.script(bundle / "bin" / name, f'echo "skillstore-rust {version}"')
+            app_help = """
+if [[ ${1:-} == app && ${2:-} == --help ]]; then
+    echo "Usage: skillstore-rust app [--port PORT]"
+    exit 0
+fi
+if [[ ${1:-} == app ]]; then
+    touch "$FIXTURE/unexpected-app-launch"
+    exit 1
+fi
+""" if app else ""
+            InstallerTests.script(bundle / "bin" / name, app_help + f'echo "skillstore-rust {version}"')
         with tarfile.open(self.root / asset, "w:gz") as archive:
             archive.add(bundle, arcname=bundle.name)
         digest = hashlib.sha256((self.root / asset).read_bytes()).hexdigest()
@@ -214,6 +224,27 @@ fi
                 self.assertEqual(cli.readlink(), before)
                 self.assertIn(f"/releases/download/v0.4.0/soulsteads-agent-skillstore-0.4.0-{target}.tar.gz",
                               (self.root / "downloads").read_text())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_native_install_guidance_uses_actual_cli_only_if_linux_app_help_is_supported(self):
+        for os_name, arch, target, app in (
+            ("Linux", "x86_64", "linux-amd64", True),
+            ("Linux", "x86_64", "linux-amd64", False),
+            ("Darwin", "arm64", "macos-arm64", True),
+        ):
+            with self.subTest(target=target, app=app):
+                self.home = self.root / f"home with spaces-{target}-{app}"
+                self.home.mkdir(mode=0o700)
+                self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"))
+                self.prepare(target, app=app)
+                result = self.run_install(os_name, arch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"No registry or service was started.", result.stdout)
+                expected = str(self.home / ".soulsteads/bin/soulsteads-skillstore").replace(" ", "\\ ")
+                self.assertEqual((expected + " app").encode() in result.stdout, os_name == "Linux" and app)
+                self.assertEqual(b"desktop helper installation" in result.stdout, os_name == "Linux" and app)
+                self.assertFalse((self.root / "unexpected-app-launch").exists())
+                self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
 
     def partial_release(self, target="linux-amd64"):
         self.prepare(target)
