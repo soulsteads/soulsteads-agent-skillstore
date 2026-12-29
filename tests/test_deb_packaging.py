@@ -51,9 +51,9 @@ def test_builder_creates_a_self_contained_debian_payload(tmp_path):
     assert sorted(path.name for path in control_dir.iterdir()) == ["control"]
 
 
-def test_build_only_workflow_is_pr_and_manual_with_pinned_actions():
+def test_build_only_workflow_is_manual_with_pinned_actions():
     workflow = (ROOT / ".github/workflows/deb.yml").read_text(encoding="utf-8")
-    assert "pull_request:" in workflow
+    assert "pull_request:" not in workflow
     assert "workflow_dispatch:" in workflow
     assert "release:" not in workflow
     assert "scripts/build-deb.sh --out-dir" in workflow
