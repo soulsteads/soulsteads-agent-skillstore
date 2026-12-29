@@ -159,14 +159,8 @@ impl BrowserSessions {
 fn asset(path: &str) -> Option<StaticAsset> {
     const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
     let (bytes, content_type): (&[u8], &str) = match path {
-        "/" => (
-            include_bytes!("../web_assets/index.html"),
-            "text/html; charset=utf-8",
-        ),
-        "/ui/app.js" => (
-            include_bytes!("../web_assets/app.js"),
-            "text/javascript; charset=utf-8",
-        ),
+        "/" => (include_bytes!("../web_assets/index.html"), "text/html"),
+        "/ui/app.js" => (include_bytes!("../web_assets/app.js"), "text/javascript"),
         "/ui/app.css" => (
             concat!(
                 include_str!("../web_assets/platform-ui/theme.css"),
@@ -174,12 +168,9 @@ fn asset(path: &str) -> Option<StaticAsset> {
                 include_str!("../web_assets/app.css"),
             )
             .as_bytes(),
-            "text/css; charset=utf-8",
+            "text/css",
         ),
-        "/ui/favicon.svg" => (
-            include_bytes!("../web_assets/favicon.svg"),
-            "image/svg+xml; charset=utf-8",
-        ),
+        "/ui/favicon.svg" => (include_bytes!("../web_assets/favicon.svg"), "image/svg+xml"),
         _ => return None,
     };
     Some(StaticAsset {
@@ -341,7 +332,7 @@ mod tests {
         assert_eq!(pin["components"]["ui-theme"]["file"], "theme.css");
         assert_eq!(pin["components"]["ui-theme"]["bytes"], theme.len());
         let css = asset("/ui/app.css").expect("existing stylesheet route");
-        assert_eq!(css.content_type, "text/css; charset=utf-8");
+        assert_eq!(css.content_type, "text/css");
         assert_eq!(css.csp, asset("/").unwrap().csp);
         assert_eq!(
             css.bytes,

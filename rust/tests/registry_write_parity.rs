@@ -116,13 +116,7 @@ async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
         page.headers().get("x-soulsteads-product").unwrap(),
         "skillstore"
     );
-    assert!(page
-        .headers()
-        .get("content-type")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with("text/html"));
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
     let asset = server
         .client
         .get(format!("{origin}/ui/app.js"))
@@ -130,7 +124,24 @@ async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
         .await
         .unwrap();
     assert!(asset.status().is_success());
+    assert_eq!(
+        asset.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
     assert!(asset.headers().get("x-soulsteads-product").is_none());
+    for (path, content_type) in [
+        ("/ui/app.css", "text/css; charset=utf-8"),
+        ("/ui/favicon.svg", "image/svg+xml; charset=utf-8"),
+    ] {
+        let response = server
+            .client
+            .get(format!("{origin}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], content_type);
+    }
     let (status, _) = server.rpc(None, "submit", json!({})).await;
     assert_eq!(status, 403);
 }
