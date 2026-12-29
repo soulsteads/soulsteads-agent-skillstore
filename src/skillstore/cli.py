@@ -172,6 +172,7 @@ def parser():
     q.add_argument("--port", type=int)
     q.add_argument("--web-settings", type=Path, metavar="FILE", help="versioned local listener settings")
     q.add_argument("--private-read", action="store_true")
+    q.add_argument("--no-web-ui", action="store_true", help="disable browser pages while retaining the API")
     q = s.add_parser(
         "app", help="open the installed Linux desktop app",
         description="Open the installed Linux Skillstore desktop app. "
@@ -348,7 +349,16 @@ def execute(a):
             a.port if a.port is not None else 8765
         )
         host = a.host if a.host is not None else "127.0.0.1"
-        server.serve(str(store.root), host, port, a.private_read)
+        value = os.environ.get("SOULSTEADS_WEB_UI", "true")
+        if a.no_web_ui:
+            web_ui = False
+        elif value in ("true", "1"):
+            web_ui = True
+        elif value in ("false", "0"):
+            web_ui = False
+        else:
+            raise UsageError("SOULSTEADS_WEB_UI must be true, false, 1, or 0")
+        server.serve(str(store.root), host, port, a.private_read, web_ui=web_ui)
         return None
     if c=="token":
         # Never expose bearer tokens in stdout, shell history, or metadata.

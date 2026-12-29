@@ -194,6 +194,16 @@ pub fn serve(
     address: SocketAddr,
     private_read: bool,
 ) -> Result<(), Box<dyn Error>> {
+    serve_with_web_ui(root, address, private_read, true)
+}
+
+/// Serve the registry API with optional browser pages and sessions.
+pub fn serve_with_web_ui(
+    root: impl AsRef<Path>,
+    address: SocketAddr,
+    private_read: bool,
+    web_ui: bool,
+) -> Result<(), Box<dyn Error>> {
     let root = root.as_ref().canonicalize()?;
     let location = root
         .to_str()
@@ -214,12 +224,14 @@ pub fn serve(
         let browser_root = root.clone();
         let browser_location = location.clone();
         let browser_sessions = BrowserSessions::default();
-        let server = HttpServer::bind(address, store_id, version.to_owned(), private_read)
-            .await?
-            .with_assets(asset)
-            .with_browser(move |request| {
+        let server = HttpServer::bind(address, store_id, version.to_owned(), private_read).await?;
+        let server = if web_ui {
+            server.with_assets(asset).with_browser(move |request| {
                 browser_sessions.handle(&browser_root, &browser_location, version, request)
-            });
+            })
+        } else {
+            server
+        };
         // Port 0 is useful for a local transient test. Never print tokens or RPC arguments.
         eprintln!(
             "Skillstore Rust listening on http://{}",

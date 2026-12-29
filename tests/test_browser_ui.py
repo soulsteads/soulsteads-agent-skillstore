@@ -328,3 +328,30 @@ def test_webkit_session_cookie_is_bound_to_direct_loopback(tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_api_only_hides_pages_and_browser_sessions(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with registry.make_server(store.root, require_token_for_read=True, quiet=True, web_ui=False) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+        try:
+            for path in ('/', '/ui/app.js'):
+                conn.request('GET', path)
+                response = conn.getresponse()
+                assert response.status == 404
+                response.read()
+            conn.request('POST', '/v1/browser/session', '{}', {'Authorization': f'Bearer {token}'})
+            response = conn.getresponse()
+            assert response.status == 404
+            response.read()
+            conn.request('POST', '/v1/rpc', json.dumps({'method': 'tracked_access'}), {'Authorization': f'Bearer {token}'})
+            response = conn.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())['result']['review'] is True
+        finally:
+            conn.close()
+            server.shutdown()
+            worker.join()

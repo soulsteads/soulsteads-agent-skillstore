@@ -39,10 +39,16 @@ impl Store {
     }
 
     async fn start(&self) -> Server {
+        self.start_with_args(&[]).await
+    }
+
+    async fn start_with_args(&self, args: &[&str]) -> Server {
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_skillstore-rust"))
             .arg("--store")
             .arg(&self.root)
             .args(["serve", "--port", "0"])
+            .args(args)
+            .env_remove("SOULSTEADS_WEB_UI")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -127,6 +133,40 @@ async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
     assert!(asset.headers().get("x-soulsteads-product").is_none());
     let (status, _) = server.rpc(None, "submit", json!({})).await;
     assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn no_web_ui_keeps_authenticated_rpc_available() {
+    let store = Store::new();
+    let server = store
+        .start_with_args(&["--no-web-ui", "--private-read"])
+        .await;
+    let origin = server.url.strip_suffix("/v1/rpc").unwrap();
+    for path in ["/", "/ui/app.js"] {
+        assert_eq!(
+            server
+                .client
+                .get(format!("{origin}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+    }
+    let response = server
+        .client
+        .post(format!("{origin}/v1/browser/session"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let (status, _) = server.rpc(None, "tracked_access", json!({})).await;
+    assert_eq!(status, 403);
+    let (status, _) = server
+        .rpc(Some(&store.token), "tracked_access", json!({}))
+        .await;
+    assert_eq!(status, 200);
 }
 
 impl Server {

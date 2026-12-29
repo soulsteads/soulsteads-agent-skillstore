@@ -87,3 +87,12 @@ their own licenses.
 See [release channels](docs/release-channels.md) for native archives, Debian, Homebrew, and the opt-in Rust preview.
 
 <!-- Soulsteads project concept and direction: Scott Glover (scottgl@gmail.com). -->
+
+### Running without the web UI
+
+`serve` enables the browser interface by default. Pass `--no-web-ui` or set
+`SOULSTEADS_WEB_UI=false` (or `0`) to disable its pages and browser sessions,
+while keeping the registry HTTP API available with its configured access policy.
+`true` or `1` enables the default; invalid values are rejected. The flag takes
+precedence over the environment. Both the Python and native Rust servers support
+this option.
