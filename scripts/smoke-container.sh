@@ -13,3 +13,60 @@ run() {
 run --entrypoint sh "$image" -ec 'test "$(id -u)" -eq 10001 && test -w /data'
 run "$image" init /data/registry --reviewer fixture-reviewer
 run "$image" verify | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"]'
+
+# Use one private volume across API-only and default UI starts; publish only a
+# loopback port chosen by the engine and never print the temporary credential.
+container="soulsteads-smoke-$suffix"
+cleanup() {
+  "$engine" rm -f "$container" >/dev/null 2>&1 || :
+  "$engine" volume rm "$volume" >/dev/null
+}
+trap cleanup EXIT
+run "$image" --kind agent token smoke-client --token-file /data/smoke.token >/dev/null
+SMOKE_SKILLSTORE_TOKEN=$(run --entrypoint cat "$image" /data/smoke.token)
+export SMOKE_SKILLSTORE_TOKEN
+start_registry() {
+  "$engine" run -d --name "$container" --mount "type=volume,source=$volume,target=/data" \
+    -p 127.0.0.1::8765 "$@" "$image" serve --host 0.0.0.0 --port 8765 --private-read >/dev/null
+  SMOKE_PORT=$("$engine" port "$container" 8765/tcp | head -n 1 | awk -F: '{print $NF}')
+  export SMOKE_PORT
+}
+check_registry() {
+  SMOKE_UI="$1" python3 - <<'PY'
+import json, os, time, urllib.error, urllib.request
+base = 'http://127.0.0.1:' + os.environ['SMOKE_PORT']
+client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def request(path, token=None, data=None):
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+    try:
+        with client.open(urllib.request.Request(base + path, headers=headers, data=data), timeout=2) as response:
+            return response.status, response.read(), response.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+for attempt in range(60):
+    try:
+        status, _, headers = request('/')
+        break
+    except (OSError, urllib.error.URLError):
+        time.sleep(.5)
+else:
+    raise SystemExit('Skillstore listener did not become ready')
+ui = os.environ['SMOKE_UI'] == 'true'
+assert status == (200 if ui else 404), ('index', status)
+if ui:
+    assert headers['Content-Type'] == 'text/html; charset=utf-8'
+assert request('/ui/app.js')[0] == (200 if ui else 404)
+assert request('/v1/health')[0] == 200
+rpc = json.dumps({'method': 'tracked_access'}).encode()
+assert request('/v1/rpc', data=rpc)[0] == 403
+assert request('/v1/rpc', token=os.environ['SMOKE_SKILLSTORE_TOKEN'], data=rpc)[0] == 200
+PY
+}
+start_registry -e SOULSTEADS_WEB_UI=false
+check_registry false
+"$engine" stop -t 30 "$container" >/dev/null
+"$engine" rm "$container" >/dev/null
+start_registry
+check_registry true

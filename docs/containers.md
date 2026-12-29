@@ -107,8 +107,16 @@ To stop and remove just the container (the named volume remains):
 Then build the desired source revision and rerun the start command with the same
 volume. Reuse a stable image tag or digest and the same deployment settings when
 supervising it with your container engine or service manager. First test on a
-fresh disposable volume. Run the offline image smoke locally with:
+fresh disposable volume. Run the image smoke locally with host Python 3. It uses a disposable volume and
+an engine-assigned loopback host port for the service checks:
 
 ```sh
 sh scripts/smoke-container.sh "$engine" "$image"
 ```
+
+### API-only mode
+
+Add `-e SOULSTEADS_WEB_UI=false` to the service container, or append
+`--no-web-ui` to `serve`, to disable browser pages and sessions while retaining
+the registry RPC and its configured access policy. Restart with the same volume
+to change modes.

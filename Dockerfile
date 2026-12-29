@@ -1,5 +1,6 @@
 FROM docker.io/library/rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201e9612f08ad7d21b8 AS build
 WORKDIR /src
+ENV CARGO_BUILD_JOBS=2
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/src/ src/
 COPY src/skillstore/web_assets/ web_assets/
