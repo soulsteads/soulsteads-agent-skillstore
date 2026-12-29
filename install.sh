@@ -336,6 +336,20 @@ SKILL
   printf 'Quickstart completed in %s seconds (elapsed).\n' "$SECONDS"
 }
 
+choose_linux_start() (
+  local reply
+  { exec 3<>/dev/tty; } 2>/dev/null || return 0
+  while true; do
+    printf 'Install and start the Skillstore user service? [Y/n] ' >&3
+    IFS= read -r reply <&3 || return 0
+    case "$reply" in
+      ''|[yY]|[yY][eE][sS]) printf '%s\n' service; return ;;
+      [nN]|[nN][oO]) printf '%s\n' foreground; return ;;
+      *) printf 'Enter Y or n.\n' >&3 ;;
+    esac
+  done
+)
+
 # Keep setup inside a complete function definition so a truncated stream
 # does not start installing before Bash has parsed the full script.
 main() {
@@ -376,7 +390,10 @@ Usage: bash install.sh [--version vX.Y.Z | --source | --demo | --installed | {--
 
 Install the latest stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
 without cloning or building. Rerun to update a supported standard installation.
-The CLI installer leaves the registry and service configuration in place.
+A fresh Linux install offers a background user service in an interactive
+systemd login session. Choose n to run the new private registry in the
+foreground. Headless installs print setup guidance. Upgrades preserve the
+existing registry and service configuration.
 Requires curl and network access. The legacy Python release also requires
 Python 3.11+ and uv. Release downloads require sha256sum or shasum;
 native archives also require tar. Source builds still require shasum for the
@@ -555,6 +572,21 @@ if [[ -n $native_version ]]; then cli="$work/native/bin/soulsteads-skillstore"; 
 registry="$work/registry"
 token_file="$work/local-agent.token"
 reviewer_token="$work/local-reviewer.token"
+
+# Leave existing installations and explicit CLI selections on their usual path.
+if [[ $# == 0 && $platform == Linux && -z $native_version &&
+      ! -e $work && ! -L $work && ! -e $unit && ! -L $unit &&
+      ! -e $bin/soulsteads-skillstore && ! -L $bin/soulsteads-skillstore &&
+      ! -e $bin/skillstore && ! -L $bin/skillstore ]] &&
+   command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+  if ! systemctl --user cat soulsteads-agent-skillstore.service >/dev/null 2>&1; then
+    selected_start=$(choose_linux_start)
+    case "$selected_start" in
+      service) mode=service; service=true ;;
+      foreground) mode=foreground ;;
+    esac
+  fi
+fi
 
 # Check the path before initializing a registry that a retry cannot replace.
 # The CLI still opens each directory without following links and creates the
@@ -764,7 +796,7 @@ else
   fi
 fi
 
-if [[ $mode == service ]]; then
+if [[ $mode == service || $mode == foreground ]]; then
     if [[ -n $native_version || ${native_launcher:-false} == true ]]; then
       # A failed bind check must not leave a new installation behind.
       need ss
@@ -936,7 +968,9 @@ url='http://127.0.0.1:8765'
 "$cli" init "$registry" --reviewer local-reviewer >/dev/null
 "$cli" --store "$registry" --kind agent token local-agent --token-file "$token_file" >/dev/null
 "$cli" --store "$registry" --kind human token local-reviewer --token-file "$reviewer_token" >/dev/null
-XDG_CONFIG_HOME="$config_home" "$cli" --store "$registry" service install --user >/dev/null
+if [[ $mode != foreground ]]; then
+  XDG_CONFIG_HOME="$config_home" "$cli" --store "$registry" service install --user >/dev/null
+fi
 printf 'Registry: %s\n' "$registry"
 printf 'Browser catalog and API: %s/\n' "$url"
 printf 'Agent token file (submit skills): %s\n' "$token_file"
@@ -955,6 +989,10 @@ if [[ $mode == service ]]; then
   done
   [[ $ready == true ]] || die 'The service did not answer the authenticated readiness check; inspect systemctl --user status soulsteads-agent-skillstore.service.'
   printf 'Open the catalog and enter the private token from the reviewer token file. The registry is ready for your skills.\n'
+elif [[ $mode == foreground ]]; then
+  printf 'Open the catalog and enter the private token from the reviewer token file. Press Ctrl+C to stop Skillstore.\n'
+  printf 'To start the registry again: %q --store %q serve --host 127.0.0.1 --port 8765 --private-read\n' "$cli" "$registry"
+  "$cli" --store "$registry" serve --host 127.0.0.1 --port 8765 --private-read
 else
   printf 'Installed without starting. To start: systemctl --user daemon-reload && systemctl --user enable --now soulsteads-agent-skillstore.service\n'
 fi

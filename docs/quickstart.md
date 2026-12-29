@@ -53,9 +53,13 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 ```
 
 This selects the latest stable GitHub release, verifies its complete published checksum manifest and selected package, installs into your private directory, and links both command names into `~/.soulsteads/bin`. The verified v0.3.0 release is Python; the separate Rust preview is never selected by default. If that directory
-isn't on your PATH, follow the printed instruction. No registry, tokens,
-or background service are created by this command. For Homebrew and platform
-packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
+isn't on your PATH, follow the printed instruction. On a fresh Linux install
+from a terminal with a systemd user manager, press Enter to start a private
+registry as a background service. Enter `n` to run it in the foreground and
+press Ctrl+C to stop it. The installer shows the local catalog URL and the
+paths to the private token files. Installations without a terminal or user
+manager print setup guidance. Reruns preserve the registry and service
+configuration. For Homebrew and platform packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
 
 ### Select a version or build from source
 

@@ -49,7 +49,11 @@ Python 3.11 or newer and `uv`.
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
-[Start a private registry](docs/quickstart.md#start-your-own-registry),
+On a fresh interactive Linux install, press Enter to start the private
+registry as a user service, or enter `n` to run it in the foreground.
+Open the printed URL to connect using the reviewer token file.
+
+If the installer only set up the CLI, [start a private registry](docs/quickstart.md#start-your-own-registry),
 then [add your first skill](docs/quickstart.md#quickstart). You can review
 a skill in your browser before installing it into an agent.
 
