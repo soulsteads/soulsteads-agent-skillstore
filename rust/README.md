@@ -23,6 +23,21 @@ official Rust SDK, with Skillstore handling its own permission checks.
 `service install` writes the user service definition. `service start` starts
 the listener.
 
+## Human account storage prerequisite (development only)
+
+The native implementation has an inert first-owner credential record that binds
+a username and Argon2id password verifier to an already provisioned plain human
+reviewer. No role or token is created or changed. It is not called by the CLI,
+installer, web UI, browser session handlers or MCP. Current users still connect
+using existing access tokens; the stable Python engine is unchanged.
+
+A future local setup launcher must authorize first enrollment as the OS owner,
+exchange a private short-lived grant without a typed enrollment key, and bind
+one create-only account to the exact registry and selected private reviewer
+token file. It must rate-limit password login, implement logout and revalidate
+the current reviewer binding at every browser RPC. Those integration and
+negative-path tests are required before enabling any username/password form.
+
 ## Run the Linux user service and desktop app
 
 Build from this checkout as above and install the `skillstore-rust` executable:

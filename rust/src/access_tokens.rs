@@ -11,6 +11,12 @@ use std::{
     path::Path,
 };
 
+// Native-only inert prerequisite; no runtime caller until private setup and
+// rate-limited browser authentication have been independently qualified.
+#[allow(dead_code)]
+#[path = "human_owner.rs"]
+pub(crate) mod human_owner;
+
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 type Tokens = BTreeMap<String, Entry>;
 
