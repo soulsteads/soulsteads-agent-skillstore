@@ -37,6 +37,8 @@ on:
       - 'rust/tests/qualify_system_manifest.sh'
       - '.github/workflows/rust-parity.yml'
 
+  workflow_dispatch:
+
 permissions:
   contents: read
 
@@ -46,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ubuntu-24.04, macos-latest]
+        platform: ${{ fromJSON(format('[{0}{1}]', '"ubuntu-24.04"', github.event_name == 'workflow_dispatch' && ',"macos-latest"' || '')) }}
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 25
     env:

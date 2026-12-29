@@ -1,5 +1,7 @@
 # Skillstore GitHub release channels
 
+Automatic CI qualifies Linux. Run the release workflow manually to qualify macOS and Linux together and assemble the complete four-platform release assets. A PR package run is not a full release stage.
+
 ## Choose a channel
 
 The currently published stable Skillstore release is Python `v0.3.0`. The root installer follows the latest qualified stable GitHub release; the new native stable channel is selected only after its numeric release is published and matches the complete native manifest. Its wheel and source distribution continue to support

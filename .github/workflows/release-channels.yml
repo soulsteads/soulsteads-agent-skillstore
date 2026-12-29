@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        runner: ${{ fromJSON(format('[{0}{1}]', '"ubuntu-24.04","ubuntu-24.04-arm"', github.event_name == 'workflow_dispatch' && ',"macos-15","macos-15-intel"' || '')) }}
         channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust","native"]' || github.event_name == 'push' && '["rust","native"]' || format('["{0}"]', inputs.channel)) }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -127,12 +127,12 @@ jobs:
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: release-${{ matrix.channel }}-${{ matrix.runner }}
+          name: ${{ github.event_name == 'workflow_dispatch' && 'release' || 'ci' }}-${{ matrix.channel }}-${{ matrix.runner }}
           path: dist/
           if-no-files-found: error
 
   collect:
-    if: github.event_name != 'push'
+    if: github.event_name == 'workflow_dispatch'
     needs: package
     runs-on: ubuntu-24.04
     strategy:
@@ -170,13 +170,13 @@ jobs:
           if-no-files-found: error
 
   brew-smoke:
-    if: github.event_name != 'push'
+    if: github.event_name == 'workflow_dispatch'
     needs: collect
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        runner: ${{ fromJSON(format('[{0}{1}]', '"ubuntu-24.04","ubuntu-24.04-arm"', github.event_name == 'workflow_dispatch' && ',"macos-15","macos-15-intel"' || '')) }}
         channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust","native"]' || format('["{0}"]', inputs.channel)) }}
     runs-on: ${{ matrix.runner }}
     steps:

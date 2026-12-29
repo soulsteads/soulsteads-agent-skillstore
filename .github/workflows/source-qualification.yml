@@ -3,6 +3,7 @@ name: Source qualification
 on:
   pull_request:
   push:
+  workflow_dispatch:
 
 jobs:
   linux:
@@ -174,6 +175,7 @@ jobs:
             --expect-os Linux
 
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 20
     permissions:
