@@ -1,0 +1,167 @@
+name: Diagnose exact Skillstore v0.4.0 Intel installer
+
+on:
+  push:
+    branches: [diag/skillstore-v040-intel-install]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a8d4270a018b89590801e234c911d1887e5791ac
+          persist-credentials: false
+          submodules: false
+      - name: Verify immutable source and actual runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a8d4270a018b89590801e234c911d1887e5791ac
+          test "$(git rev-parse HEAD^{tree})" = 5f8b28a20a30e4d1ab9792ffdff8303c7925cdd0
+          test "$(uname -s):$(uname -m)" = Darwin:x86_64
+          bash --version | sed -n '1p'
+          printf '%s  %s\n' \
+            6db204d39a706587b1619ef5d594e0d7f4ed909a56ed3c513b3aeec6cbfe6393 scripts/smoke-native-install.sh \
+            d9e9ad6fc413cb538ff54649bf51359abd9f072f6e615e3046c517becc33e657 tests/standalone-install.sh \
+            50880fed7e36775c82de72b1be576a40d8b08d136f091f021a5915f892721368 scripts/smoke-brew-release.sh |
+            shasum -a 256 -c -
+      - name: Read and validate the fixed canonical artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --method GET repos/soulsteads/soulsteads-agent-skillstore/actions/artifacts/18127593055 > "$RUNNER_TEMP/skillstore-artifact.json"
+          gh api --method GET repos/soulsteads/soulsteads-agent-skillstore/actions/artifacts/18127593055/zip > "$RUNNER_TEMP/skillstore-canonical.zip"
+          python3 - "$RUNNER_TEMP/skillstore-artifact.json" "$RUNNER_TEMP/skillstore-canonical.zip" <<'PY'
+          import hashlib, json, pathlib, sys, zipfile
+          meta = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          archive = pathlib.Path(sys.argv[2])
+          digest = "3cdb4939bcda361caebf32eb0a5243dfcb4085a568648cf44dc92c76bc47dbc6"
+          assert meta["id"] == 18127593055
+          assert meta["name"] == "verified-release-assets-native" and not meta["expired"]
+          assert meta["workflow_run"]["id"] == 52376315669
+          assert meta["workflow_run"]["head_sha"] == "a8d4270a018b89590801e234c911d1887e5791ac"
+          assert meta["size_in_bytes"] == archive.stat().st_size == 42259345
+          assert meta["digest"] == "sha256:" + digest
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+          expected = {
+              "SHA256SUMS", "install-prefix.sh", "install.sh",
+              "soulsteads-agent-skillstore.rb",
+              "soulsteads-agent-skillstore-0.4.0-linux-amd64.tar.gz",
+              "soulsteads-agent-skillstore-0.4.0-linux-arm64.tar.gz",
+              "soulsteads-agent-skillstore-0.4.0-macos-arm64.tar.gz",
+              "soulsteads-agent-skillstore-0.4.0-macos-x86_64.tar.gz",
+              "soulsteads-agent-skillstore_0.4.0_amd64.deb",
+              "soulsteads-agent-skillstore_0.4.0_arm64.deb",
+          }
+          out = pathlib.Path("release-assets")
+          out.mkdir(mode=0o700)
+          with zipfile.ZipFile(archive) as z:
+              assert len(z.infolist()) == len(expected)
+              assert set(z.namelist()) == expected
+              assert all(not m.is_dir() and m.file_size < 268435456 for m in z.infolist())
+              assert z.testzip() is None
+              for name in sorted(expected):
+                  with (out / name).open("xb") as dst:
+                      dst.write(z.read(name))
+          print("Verified canonical artifact 18127593055 exact bytes and ten members")
+          PY
+          (cd release-assets && shasum -a 256 -c SHA256SUMS)
+          printf '%s  %s\n' \
+            d0d16cbcb1507052b3aa1e0e65a1c45ba8f6bc5e3e817b4394baa4c6fee3c25a release-assets/SHA256SUMS \
+            29f89ae0d22a3b32fa22f09c8b1e4be2c283b48e29d5eb7481b5f840fde904e0 release-assets/install.sh \
+            29f89ae0d22a3b32fa22f09c8b1e4be2c283b48e29d5eb7481b5f840fde904e0 release-assets/install-prefix.sh |
+            shasum -a 256 -c -
+      - name: Diagnose without dropping any original assertion
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SKILLSTORE_DIAGNOSTIC_PHASE="$RUNNER_TEMP/skillstore-diagnostic.phase"
+          export SKILLSTORE_DIAGNOSTIC_BASH_ENV="$RUNNER_TEMP/skillstore-prefix-line-trace.sh"
+          cat > "$SKILLSTORE_DIAGNOSTIC_BASH_ENV" <<'TRACE'
+          # Only observe the separately invoked verified prefix installer.
+          # No expanded command, environment value or token is logged.
+          if [[ ${0##*/} == install.sh && ${1-} == --channel ]]; then
+            set -T
+            trap 'printf "PREFIX_SOURCE_LINE=%s\n" "$LINENO" >&2; :' DEBUG
+          fi
+          TRACE
+          python3 - "$RUNNER_TEMP" <<'PY'
+          from pathlib import Path
+          import sys
+          source = Path("scripts/smoke-native-install.sh").read_text().splitlines(keepends=True)
+          assert source[32].startswith("grep -F 'Native archive checksum mismatch'")
+          assert source[33].startswith('test ! -e "$HOME/.soulsteads"')
+          assert source[34].startswith('cmp "$assets/install.sh" "$assets/install-prefix.sh"')
+          assert source[35].startswith("if SKILLSTORE_TEST_BAD_ASSET=1")
+          assert source[36].startswith('test ! -e "$scratch/prefix"')
+          assert source[37] == 'bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix"\n'
+          labels = {
+              7: "manifest", 29: "corrupt-default", 33: "corruption-expected-message",
+              34: "corrupt-default-no-state", 35: "identical-generated-installers",
+              36: "corrupt-prefix-rejected", 37: "corrupt-prefix-no-state",
+              38: "good-prefix-install", 39: "good-prefix-version",
+              40: "standalone-install", 41: "platform-service-branch", 48: "complete",
+          }
+          for tracing in (False, True):
+              rendered = []
+              originals = []
+              for number, line in enumerate(source, 1):
+                  if number in labels:
+                      label = f"{number}:{labels[number]}"
+                      rendered.append(f"printf '%s\\n' '{label}' > \"$SKILLSTORE_DIAGNOSTIC_PHASE\"\n")
+                      rendered.append(f"printf 'PHASE %s\\n' '{label}' >&2\n")
+                  # Add a line-only DEBUG observer only after a real first-pass
+                  # failure specifically at the known good-prefix invocation.
+                  # The exact original child command and archive remain unchanged.
+                  if tracing and number == 38:
+                      rendered.append('export BASH_ENV="$SKILLSTORE_DIAGNOSTIC_BASH_ENV"\n')
+                  rendered.append(line)
+                  originals.append(line)
+                  if tracing and number == 38:
+                      rendered.append('unset BASH_ENV\n')
+              assert originals == source
+              path = Path(sys.argv[1]) / ("smoke-trace.sh" if tracing else "smoke-checkpoints.sh")
+              path.write_text("".join(rendered))
+          PY
+          bash -n "$RUNNER_TEMP/smoke-checkpoints.sh"
+          bash -n "$RUNNER_TEMP/smoke-trace.sh"
+          set +e
+          bash "$RUNNER_TEMP/smoke-checkpoints.sh" release-assets
+          status=$?
+          set -e
+          if [[ $status != 0 ]]; then
+            phase=$(cat "$SKILLSTORE_DIAGNOSTIC_PHASE")
+            printf 'First diagnostic failed: phase %s status %s\n' "$phase" "$status" >&2
+            if [[ "$phase" == 38:good-prefix-install ]]; then
+              # Same original assertions, new test-owned scratch; the observer
+              # is activated only for the failing good-prefix child.
+              set +e
+              bash "$RUNNER_TEMP/smoke-trace.sh" release-assets
+              trace_status=$?
+              set -e
+              printf 'Trace run completed with status %s; first failure remains authoritative.\n' "$trace_status" >&2
+            fi
+            exit "$status"
+          fi
+      - name: Rerun exact unmodified generated-installer qualification
+        shell: bash
+        run: bash scripts/smoke-native-install.sh release-assets
+      - name: Run original Homebrew smoke on the same validated artifact
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+        run: |
+          set -euo pipefail
+          command -v brew >/dev/null
+          brew --version
+          scripts/smoke-brew-release.sh release-assets native
+
