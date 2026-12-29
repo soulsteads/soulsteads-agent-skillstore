@@ -70,3 +70,45 @@ check_registry false
 "$engine" rm "$container" >/dev/null
 start_registry
 check_registry true
+
+# A direct native-Linux loopback listener also supports the scoped WebKitGTK
+# cookie envelope. A bridge-published connection is not a direct listener.
+"$engine" stop -t 30 "$container" >/dev/null
+"$engine" rm "$container" >/dev/null
+SMOKE_DIRECT_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+export SMOKE_DIRECT_PORT
+"$engine" run -d --name "$container" --network host \
+  --mount "type=volume,source=$volume,target=/data" "$image" \
+  serve --host 127.0.0.1 --port "$SMOKE_DIRECT_PORT" --private-read >/dev/null
+python3 - <<'PY'
+import http.client, json, os, time
+port = int(os.environ['SMOKE_DIRECT_PORT'])
+origin = f'http://127.0.0.1:{port}'
+headers = {
+    'Host': f'127.0.0.1:{port}', 'Origin': origin,
+    'User-Agent': 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15',
+    'X-Skillstore-Session': 'connect',
+    'Authorization': 'Bearer ' + os.environ['SMOKE_SKILLSTORE_TOKEN'],
+}
+for attempt in range(60):
+    try:
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        conn.request('POST', '/v1/browser/session', headers=headers)
+        response = conn.getresponse()
+        body = json.loads(response.read())
+        break
+    except OSError:
+        time.sleep(.5)
+else:
+    raise SystemExit('Skillstore direct listener did not become ready')
+assert response.status == 200
+cookie = response.getheader('Set-Cookie')
+assert cookie.startswith(f'soulsteads-skillstore-local-{port}_')
+assert 'Secure;' not in cookie and 'HttpOnly' in cookie and 'SameSite=Strict' in cookie
+headers.pop('Authorization')
+headers.update({'X-Skillstore-Session': body['selector'], 'Cookie': cookie.split(';', 1)[0], 'Content-Type': 'application/json'})
+conn.request('POST', '/v1/browser/rpc', body=json.dumps({'method': 'tracked_access'}), headers=headers)
+response = conn.getresponse()
+assert response.status == 200 and json.loads(response.read())['ok']
+conn.close()
+PY

@@ -74,6 +74,37 @@ guide](usage.md#shared-registries). Keep reviewer and agent credentials
 separate. Filesystem access to the registry is trusted operator access; do not
 share the volume with agent clients.
 
+### Open the browser and review a first candidate
+
+Open <http://127.0.0.1:8765/> in a browser on the container host and connect
+with the appropriate token. For a new registry initialized with the example
+reviewer above, issue a separate human reviewer token in the same way, replacing
+`--kind agent token catalog-client` with `--kind human token fixture-reviewer`
+and using a different private token file. Use an agent token to submit a
+harmless `.tar.gz` skill through **Submit release candidate**, then sign in
+separately with the reviewer token and use **Catalog release review**. A reviewed
+version appears in the global catalog. Follow the [review guide](usage.md) for
+the actual roles and release policy; submitting a package does not approve it.
+
+Chromium accepts the Secure session cookie on numeric loopback HTTP with this
+port-published recipe. WebKitGTK may reject it. For that browser, use the
+[documented private HTTPS proxy](usage.md#shared-registries), or on native Linux
+stop and remove the container and restart the same volume with a direct loopback
+listener, without `-p`:
+
+```sh
+"$engine" stop --time 30 soulsteads-agent-skillstore
+"$engine" rm soulsteads-agent-skillstore
+"$engine" run -d --name soulsteads-agent-skillstore --network host \
+  -v soulsteads-agent-skillstore-data:/data "$image" \
+  serve --host 127.0.0.1 --port 8765 --private-read
+```
+
+Host networking shares the host network namespace, including loopback services;
+use it only for a trusted container on native Linux. It is not equivalent to
+port publishing on Docker Desktop or Podman machine. The direct listener retains
+the product's host, origin and session checks; it does not grant remote access.
+
 ## MCP and working with local files
 
 For a harness on another host, prefer its own local Skillstore installation for
