@@ -375,7 +375,8 @@ Usage: bash install.sh [--version vX.Y.Z | --source | --demo | --installed | {--
        bash install.sh --channel stable|python|rust|native --prefix /absolute/new-prefix
 
 Install the latest stable Skillstore CLI under ~/.soulsteads/bin on Linux or macOS,
-without cloning or building. No registry is created and no service is started by default.
+without cloning or building. Rerun to update a supported standard installation.
+The CLI installer leaves the registry and service configuration in place.
 Requires curl and network access. The legacy Python release also requires
 Python 3.11+ and uv. Release downloads require sha256sum or shasum;
 native archives also require tar. Source builds still require shasum for the
@@ -486,6 +487,67 @@ create_private_directory() {
   fi
   check_private_directory "$path"
 }
+publish_upgrade() (
+  local product=$1 commands=$2 selected=$3 asset=$4 previous alias_target slot layout path owner mode scratch=
+  local primary="$commands/soulsteads-skillstore" alias="$commands/skillstore"
+  local lock="$product/.upgrade.lock"
+  local -a rename_flags=(-fh)
+  umask 077
+  mkdir -m 700 -- "$lock" || die 'Another Skillstore upgrade may be in progress.'
+  trap '[[ -z $scratch ]] || rm -rf -- "$scratch"; rmdir -- "$lock"' EXIT
+  for path in "$primary" "$alias"; do
+    [[ -L $path ]] || die "Existing Skillstore launcher is not an owned installation link: $path"
+    owner=$(stat -c '%u' "$path" 2>/dev/null || stat -f '%u' "$path") || die "Could not inspect $path."
+    [[ $owner == "$EUID" ]] || die "Existing Skillstore launcher is not owned: $path"
+  done
+  previous=$(readlink -- "$primary") || die "Could not inspect $primary."
+  alias_target=$(readlink -- "$alias") || die "Could not inspect $alias."
+  layout=${previous%/bin/soulsteads-skillstore}
+  slot=${layout%/*}
+  if [[ $slot != "$product" ]]; then
+    [[ ${slot%/*} == "$product" && ${slot##*/} =~ ^release\.[A-Za-z0-9]{8}$ ]] ||
+      die 'Existing launcher does not point to an owned Skillstore installation.'
+    check_private_directory "$slot"
+  fi
+  [[ $previous == "$layout/bin/soulsteads-skillstore" && ( $layout == "$slot/venv" || $layout == "$slot/native" ) &&
+     ( $alias_target == soulsteads-skillstore || $alias_target == "$layout/bin/skillstore" ) ]] ||
+    die 'Existing launchers do not have the standard Skillstore layout.'
+  for path in "$layout" "$layout/bin" "$previous"; do
+    [[ -e $path && -O $path && ! -L $path ]] || die "Unsafe installed Skillstore path: $path"
+    mode=$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path") || die "Could not inspect $path."
+    [[ $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 0022) == 0 )) ||
+      die "Unsafe installed Skillstore permissions: $path"
+  done
+  [[ -f $previous && -x $previous ]] || die "Invalid installed Skillstore executable: $previous"
+  if [[ $layout == "$slot/venv" && $selected == */venv/bin/soulsteads-skillstore &&
+        -f $slot/$asset && ! -L $slot/$asset && -x $layout/bin/python &&
+        "$layout/bin/python" -ef "${selected%/*}/python" ]] &&
+     cmp -s -- "$slot/$asset" "${selected%/venv/bin/soulsteads-skillstore}/$asset"; then
+    printf '%s\n' unchanged
+    return
+  fi
+  if [[ $layout == "$slot/native" && $selected == */native/bin/soulsteads-skillstore ]] &&
+     cmp -s -- "$previous" "$selected" &&
+     cmp -s -- "$layout/bin/skillstore" "${selected%/*}/skillstore"; then
+    printf '%s\n' unchanged
+    return
+  fi
+  if mv --version >/dev/null 2>&1; then rename_flags=(-fT); fi
+  scratch=$(mktemp -d "$commands/.skillstore-publish.XXXXXXXX") || die 'Could not stage the Skillstore launchers.'
+  [[ $(readlink -- "$primary") == "$previous" && $(readlink -- "$alias") == "$alias_target" ]] ||
+    die 'Skillstore launchers changed during upgrade.'
+  # Switch the legacy alias to the canonical link while both still select the
+  # current CLI. The final rename then selects the new release for both.
+  if [[ $alias_target != soulsteads-skillstore ]]; then
+    ln -s soulsteads-skillstore "$scratch/skillstore" || die 'Could not stage the Skillstore alias.'
+    mv "${rename_flags[@]}" -- "$scratch/skillstore" "$alias" || die 'Could not update the Skillstore alias.'
+  fi
+  ln -s "$selected" "$scratch/soulsteads-skillstore" || die 'Could not stage the selected Skillstore CLI.'
+  mv "${rename_flags[@]}" -- "$scratch/soulsteads-skillstore" "$primary" || die 'Could not publish the selected Skillstore CLI.'
+  [[ $(readlink -- "$primary") == "$selected" && $(readlink -- "$alias") == soulsteads-skillstore ]] ||
+    die 'Could not confirm the selected Skillstore launchers.'
+  printf '%s\n' updated
+)
 unit="$config_home/systemd/user/soulsteads-agent-skillstore.service"
 work="$suite/skillstore"
 cli="$work/venv/bin/soulsteads-skillstore"
@@ -529,7 +591,12 @@ if [[ $service == true ]]; then
 fi
 
 reuse=false
-if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
+upgrade=false
+if [[ $mode == cli && ( -e $work || -L $work ) ]]; then
+  check_private_directory "$work"
+  upgrade=true
+fi
+if [[ $upgrade == false && $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
   [[ $service == true && ! -L $work ]] ||
     die "Refusing to reuse $work; existing files were not changed."
   if [[ -e $work ]]; then
@@ -538,6 +605,17 @@ if [[ $mode != demo && ( -n $installed_cli || -e $work || -L $work ) ]]; then
   if [[ -n $installed_cli ]]; then
     [[ $installed_cli == /* ]] || die 'Supply an absolute --installed-cli path.'
     cli=$installed_cli
+  elif [[ -L $bin/soulsteads-skillstore ]]; then
+    active_cli=$(readlink -- "$bin/soulsteads-skillstore") || die 'Could not read the Skillstore CLI link.'
+    active_slot=${active_cli%/venv/bin/soulsteads-skillstore}
+    if [[ ${active_slot%/*} == "$work" && ${active_slot##*/} =~ ^release\.[A-Za-z0-9]{8}$ ]]; then
+      check_private_directory "$active_slot"
+      for path in "$active_slot/venv" "$active_slot/venv/bin"; do
+        [[ -d $path && ! -L $path && -O $path ]] || die "Unsafe Skillstore release path: $path"
+      done
+      [[ -f $active_cli && ! -L $active_cli && -O $active_cli ]] || die 'Invalid installed Skillstore CLI.'
+      cli=$active_cli
+    fi
   fi
   # Resolve the trusted launcher before validating its version and, for
   # legacy wheel installs, its interpreter and package metadata.
@@ -623,7 +701,7 @@ elif [[ -n $native_version ]]; then
 else
   need curl
   select_release_hash
-  if [[ $mode != demo ]]; then
+  if [[ $mode != demo && $upgrade == false ]]; then
     for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
       [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
     done
@@ -706,7 +784,7 @@ if [[ $reuse == true ]]; then
     mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
   fi
 else
-  if [[ $mode != demo ]]; then
+  if [[ $mode != demo && $upgrade == false ]]; then
     for path in "$bin/soulsteads-skillstore" "$bin/skillstore"; do
       [[ ! -e $path && ! -L $path ]] || die "Refusing to replace $path."
     done
@@ -782,43 +860,61 @@ else
   fi
   if [[ $mode == demo ]]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
-  else
+  elif [[ $upgrade == false ]]; then
     create_private_directory "$suite"
     mkdir -- "$work" || die "Refusing to reuse $work; existing files were not changed."
     printf 'Private Skillstore directory: %s\n' "$work"
   fi
   work=$(cd "$work" && pwd -P)
+  install_work=$work
+  if [[ $upgrade == true ]]; then
+    install_work=$(mktemp -d "$work/release.XXXXXXXX")
+  fi
   if [[ $mode == source ]]; then
     mkdir -m700 "$work/native" "$work/native/bin"
     cli="$work/native/bin/soulsteads-skillstore"
     install -m755 "$stage/built/soulsteads-skillstore" "$cli"
     ln -s soulsteads-skillstore "$work/native/bin/skillstore"
   elif [[ -n $native_version ]]; then
-    cli="$work/native/bin/soulsteads-skillstore"
-    mv -- "$stage/$bundle" "$work/native"
+    cli="$install_work/native/bin/soulsteads-skillstore"
+    mv -- "$stage/$bundle" "$install_work/native"
     rm -- "$stage/$asset"
   else
-    cli="$work/venv/bin/soulsteads-skillstore"
+    cli="$install_work/venv/bin/soulsteads-skillstore"
     # Console scripts embed their final interpreter path. Install there from
     # the staged cache, copying files so cleanup cannot invalidate a launcher.
-    if ! mv -- "$stage/$asset" "$work/$asset" ||
-       ! staged_uv --offline venv --python "$python" "$work/venv" ||
-       ! staged_uv --offline pip install --python "$work/venv/bin/python" --link-mode copy "$work/$asset"; then
-      die "Could not finish the local installation. No launcher was linked. Inspect $work and move this new directory aside before retrying."
+    if ! mv -- "$stage/$asset" "$install_work/$asset" ||
+       ! staged_uv --offline venv --python "$python" "$install_work/venv" ||
+       ! staged_uv --offline pip install --python "$install_work/venv/bin/python" --link-mode copy "$install_work/$asset"; then
+      die "Could not finish the local installation. No launcher was linked. Inspect $install_work and move this new directory aside before retrying."
     fi
-    metadata=$(staged_uv --offline pip show --python "$work/venv/bin/python" soulsteads-agent-skillstore)
+    metadata=$(staged_uv --offline pip show --python "$install_work/venv/bin/python" soulsteads-agent-skillstore)
     [[ $(printf '%s\n' "$metadata" | grep '^Name: ') == 'Name: soulsteads-agent-skillstore' &&
        $(printf '%s\n' "$metadata" | grep '^Version: ') == "Version: $version" ]] || die 'Installed wheel identity does not match release.'
     "$cli" --help >/dev/null
-    "$work/venv/bin/skillstore" --help >/dev/null
+    "$install_work/venv/bin/skillstore" --help >/dev/null
   fi
   if [[ $mode == demo ]]; then
     run_demo "$cli" "$work" "$mode"
     return 0
   fi
   create_private_directory "$bin"
-  ln -s "$cli" "$bin/soulsteads-skillstore"
-  ln -s "${cli%/*}/skillstore" "$bin/skillstore"
+  if [[ $upgrade == true ]]; then
+    action=$(publish_upgrade "$work" "$bin" "$cli" "$asset") ||
+      die 'Could not replace the current launcher. The selected release was staged in a private directory.'
+    if [[ $action == unchanged ]]; then
+      rm -rf -- "$install_work"
+    fi
+    case "$action" in
+      updated) printf 'Updated Skillstore to v%s.\n' "$version" ;;
+      unchanged) printf 'Skillstore v%s is already installed.\n' "$version" ;;
+      *) die 'Unexpected Skillstore upgrade result.' ;;
+    esac
+    cli=$bin/soulsteads-skillstore
+  else
+    ln -s "$cli" "$bin/soulsteads-skillstore"
+    ln -s "${cli%/*}/skillstore" "$bin/skillstore"
+  fi
 fi
 
 if [[ $reuse == true ]]; then

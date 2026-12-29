@@ -266,7 +266,7 @@ fi
         )
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
-    def test_native_stable_platform_resolution_and_no_clobber(self):
+    def test_native_stable_platform_resolution_and_repeat(self):
         for os_name, arch, target in (
             ("Linux", "x86_64", "linux-amd64"), ("Linux", "aarch64", "linux-arm64"),
             ("Darwin", "arm64", "macos-arm64"), ("Darwin", "x86_64", "macos-x86_64"),
@@ -285,7 +285,8 @@ fi
                 self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
                 self.assertFalse((self.root / "unexpected-python").exists())
                 before = cli.readlink()
-                self.assertNotEqual(self.run_install(os_name, arch, args).returncode, 0)
+                self.assertEqual(self.run_install(os_name, arch, args).returncode, 0)
+                self.assertFalse((self.root / "unexpected-python").exists())
                 self.assertEqual(cli.readlink(), before)
                 self.assertIn(f"/releases/download/v0.4.0/soulsteads-agent-skillstore-0.4.0-{target}.tar.gz",
                               (self.root / "downloads").read_text())
@@ -327,7 +328,7 @@ fi
         self.assertEqual(requests[-1], f"https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/{self.tag}/{asset}")
         self.assertEqual(sum(url.endswith(".tar.gz") for url in requests), 1)
         before = public_cli.readlink()
-        self.assertNotEqual(self.run_install(args=("--version", self.tag)).returncode, 0)
+        self.assertEqual(self.run_install(args=("--version", self.tag)).returncode, 0)
         self.assertEqual(public_cli.readlink(), before)
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
