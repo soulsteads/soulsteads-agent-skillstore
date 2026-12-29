@@ -33,7 +33,11 @@ fi
 grep -F 'Native archive checksum mismatch' "$scratch/failed.log"
 test ! -e "$HOME/.soulsteads"
 cmp "$assets/install.sh" "$assets/install-prefix.sh"
-if SKILLSTORE_TEST_BAD_ASSET=1 bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix"; then exit 1; fi
+if SKILLSTORE_TEST_BAD_ASSET=1 bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix" >"$scratch/failed-prefix.log" 2>&1; then
+    echo "Unexpectedly installed altered payload into explicit prefix" >&2
+    exit 1
+fi
+grep -F 'Release archive checksum mismatch' "$scratch/failed-prefix.log"
 test ! -e "$scratch/prefix"
 bash "$assets/install.sh" --channel stable --prefix "$scratch/prefix"
 "$scratch/prefix/bin/skillstore" --version

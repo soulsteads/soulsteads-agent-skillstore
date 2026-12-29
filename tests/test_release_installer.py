@@ -57,6 +57,81 @@ cp "$FIXTURE/$asset" "$3"
                               env=dict(self.env, FIXTURE_GLIBC=glibc, FIXTURE_GLIBC_STATUS=status,
                                        FIXTURE_OS=os_name, FIXTURE_ARCH=arch), capture_output=True)
 
+    def native_prefix_source(self, digest):
+        source = INSTALLER.read_bytes().replace(b"native_version=''", b"native_version='0.4.0'")
+        return source.replace(b"native_macos_x86_64=''", f"native_macos_x86_64='{digest}'".encode())
+
+    def test_pinned_native_prefix_checksum_failure_is_explicit(self):
+        # Inert bytes only: the tar shim records whether verification stops
+        # before extraction, and cannot unpack or execute anything.
+        asset = self.root / "soulsteads-agent-skillstore-0.4.0-macos-x86_64.tar.gz"
+        digest = hashlib.sha256(b"expected synthetic bytes").hexdigest()
+        asset.write_bytes(b"different synthetic bytes")
+        source = self.native_prefix_source(digest)
+        self.script(self.shims / "tar", 'touch "$FIXTURE/unexpected-extraction"; exit 97')
+        conditional = source.replace(b'{\n  main "$@"\n}\n',
+                                     b'if main "$@"; then exit 0; else exit $?; fi\n')
+        self.assertNotEqual(conditional, source)
+        for invocation in (source, conditional):
+            with self.subTest(conditional=invocation != source):
+                result = self.install("", "127", os_name="Darwin", channel="stable", stream=invocation)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((self.root / "unexpected-extraction").exists())
+                self.assertFalse(self.prefix.exists())
+                self.assertIn(b"Release archive checksum mismatch", result.stderr)
+
+    def test_pinned_native_prefix_pre_extraction_failures(self):
+        asset = self.root / "soulsteads-agent-skillstore-0.4.0-macos-x86_64.tar.gz"
+        digest = hashlib.sha256(b"inert fixture").hexdigest()
+        self.script(self.shims / "tar", 'touch "$FIXTURE/unexpected-extraction"; exit 97')
+        # Missing archive must not advance to verification or extraction.
+        result = self.install("", "127", os_name="Darwin", channel="stable",
+                              stream=self.native_prefix_source(digest))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Could not download release archive", result.stderr)
+        asset.write_bytes(b"inert fixture")
+        result = self.install("", "127", os_name="Darwin", channel="stable",
+                              stream=self.native_prefix_source("bad-pin"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Missing or invalid release archive checksum", result.stderr)
+        # Explicitly exercise both supported hash tools' shared error handling.
+        for tool in ("sha256sum", "shasum"):
+            self.script(self.shims / tool, "exit 97")
+        result = self.install("", "127", os_name="Darwin", channel="stable",
+                              stream=self.native_prefix_source(digest))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Could not hash release archive", result.stderr)
+        self.assertFalse((self.root / "unexpected-extraction").exists())
+        self.assertFalse(self.prefix.exists())
+        for tool in ("sha256sum", "shasum"):
+            (self.shims / tool).unlink()
+        result = self.install("", "127", os_name="Darwin", channel="stable",
+                              stream=self.native_prefix_source(digest))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Could not extract verified release archive", result.stderr)
+        self.assertTrue((self.root / "unexpected-extraction").exists())
+        self.assertFalse(self.prefix.exists())
+
+    def test_pinned_native_prefix_verified_archive_and_conflict(self):
+        bundle = "soulsteads-agent-skillstore-0.4.0-macos-x86_64"
+        bin_dir = self.root / bundle / "bin"
+        bin_dir.mkdir(parents=True)
+        for name in ("skillstore", "soulsteads-skillstore"):
+            self.script(bin_dir / name, 'echo "skillstore-rust 0.4.0"')
+        asset = self.root / (bundle + ".tar.gz")
+        with tarfile.open(asset, "w:gz") as archive:
+            archive.add(bin_dir.parent, arcname=bundle)
+        source = self.native_prefix_source(hashlib.sha256(asset.read_bytes()).hexdigest())
+        result = self.install("", "127", os_name="Darwin", channel="stable", stream=source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.prefix / "bin/skillstore").read_bytes(), (bin_dir / "skillstore").read_bytes())
+        witness = self.prefix / "existing"
+        witness.write_text("preserve")
+        result = self.install("", "127", os_name="Darwin", channel="stable", stream=source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Installation prefix already exists", result.stderr)
+        self.assertEqual(witness.read_text(), "preserve")
+
     def test_four_platform_archives_and_explicit_preview_alias(self):
         for os_name, arch, target in (
             ("Linux", "x86_64", "linux-amd64"), ("Linux", "aarch64", "linux-arm64"),

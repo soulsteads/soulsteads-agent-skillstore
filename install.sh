@@ -226,7 +226,7 @@ install_prefix() (
 channel=${1:?stable, rust or native channel}
 prefix=${2:?absolute new installation prefix}
 case "$prefix" in /*) ;; *) exit 2 ;; esac
-[[ ! -e "$prefix" && ! -L "$prefix" ]]
+[[ ! -e "$prefix" && ! -L "$prefix" ]] || die 'Installation prefix already exists.'
 if [[ $channel == stable && -n $native_version ]]; then channel=native; fi
 if [[ $channel == python ]]; then channel=stable; fi
 case "$channel" in
@@ -257,7 +257,7 @@ select_release_hash
 bundle="$name-$version-$platform"
 archive="$bundle.tar.gz"
 base="https://github.com/soulsteads/soulsteads-agent-skillstore/releases/download/$tag"
-work=$(mktemp -d)
+work=$(mktemp -d) || die 'Could not create private download directory.'
 trap 'rm -rf -- "$work"' EXIT
 get() { curl -q --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --max-time 120 "$base/$1" -o "$work/$1"; }
 if [[ "$channel" == native ]]; then
@@ -268,30 +268,32 @@ if [[ "$channel" == native ]]; then
         macos-x86_64) expected=$native_macos_x86_64 ;;
     esac
 else
-    get SHA256SUMS
-    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+    get SHA256SUMS || die 'Could not download release checksums.'
+    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS") || die 'Could not read release checksums.'
 fi
-get "$archive"
-[[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
-actual=$("${hash_command[@]}" < "$work/$archive")
-[[ "${actual%% *}" == "$expected" ]]
-tar -xzf "$work/$archive" -C "$work"
+get "$archive" || die 'Could not download release archive.'
+[[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || die 'Missing or invalid release archive checksum.'
+actual=$("${hash_command[@]}" < "$work/$archive") || die 'Could not hash release archive.'
+[[ "${actual%% *}" == "$expected" ]] || die 'Release archive checksum mismatch.'
+tar -xzf "$work/$archive" -C "$work" || die 'Could not extract verified release archive.'
 if [[ "$channel" == stable ]]; then
-    "${PYTHON:-python3.12}" --version >/dev/null
-    PYTHON="${PYTHON:-python3.12}" bash "$work/$bundle/install.sh" "$prefix"
+    "${PYTHON:-python3.12}" --version >/dev/null || die 'Required Python is unavailable.'
+    PYTHON="${PYTHON:-python3.12}" bash "$work/$bundle/install.sh" "$prefix" || die 'Could not install verified Python package.'
 else
     # Smoke the verified payload before creating the user's prefix.
     preview="$work/$bundle/bin/soulsteads-skillstore-rust"
     if [[ "$channel" == native ]]; then
         preview="$work/$bundle/bin/soulsteads-skillstore"
-        test "$("$work/$bundle/bin/skillstore" --version)" = "skillstore-rust $version"
+        alias_version=$("$work/$bundle/bin/skillstore" --version) || die 'Verified package alias version check failed.'
+        [[ "$alias_version" == "skillstore-rust $version" ]] || die 'Verified package alias version mismatch.'
     fi
-    test "$("$preview" --version)" = "skillstore-rust $version"
-    "$preview" --help >/dev/null
-    mkdir "$prefix"
+    preview_version=$("$preview" --version) || die 'Verified package version check failed.'
+    [[ "$preview_version" == "skillstore-rust $version" ]] || die 'Verified package version mismatch.'
+    "$preview" --help >/dev/null || die 'Verified package help failed.'
+    mkdir "$prefix" || die 'Could not create installation prefix.'
     # Roll back only the directory this process just created. Do not remove a
     # moved/replaced prefix, or walk through a user-controlled symlink.
-    identity=$(ls -di -- "$prefix")
+    identity=$(ls -di -- "$prefix") || die 'Could not identify installation prefix.'
     cleanup_preview() {
         if [[ ! -L "$prefix" && -d "$prefix" && $(ls -di -- "$prefix") == "$identity" ]]; then
             rm -rf -- "$prefix"
@@ -299,7 +301,7 @@ else
         rm -rf -- "$work"
     }
     trap cleanup_preview EXIT
-    cp -R "$work/$bundle/." "$prefix/"
+    cp -R "$work/$bundle/." "$prefix/" || die 'Could not copy verified release package.'
     trap 'rm -rf -- "$work"' EXIT
 fi
 
