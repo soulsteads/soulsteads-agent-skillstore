@@ -35,6 +35,13 @@ The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for bro
 
 The [source build](docs/quickstart.md#install-from-source) and [container](docs/containers.md) now run the Rust CLI and service. The root installer selects the latest published stable GitHub release; the verified v0.3.0 release is the Python build.
 
+**Linux compatibility**
+
+- **Tested installers:** Debian 13 (x86-64), both the default Python v0.3.0 stable release and the explicitly selected native v0.4.0 prerelease, without starting a service.
+- **Release requirements:** `curl` and either `sha256sum` or `shasum`. The stable Python release also needs Python 3.11+ and `uv`; native Linux archives need `tar` and glibc 2.39 or later. An incomplete explicit native prerelease also needs `jq`.
+- **Source and services:** The current `--source` installer requires `shasum` for pinned source verification; the Linux user-service setup requires a running systemd user session.
+- **Other distributions:** Native v0.4.0 CLI workflows passed in disposable Arch Linux and Fedora 45 x86-64 environments. Full Python installation and service setup there, and Omarchy itself, remain unverified.
+
 **Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need `curl` and, for the published Python v0.3.0 release, Python 3.11+ and `uv`.
 
 ```bash
