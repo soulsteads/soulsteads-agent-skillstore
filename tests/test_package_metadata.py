@@ -23,6 +23,7 @@ def test_sdist_excludes_github_workflows():
     metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))
 
     assert "/.github" in metadata["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"]
+    assert "/gui" in metadata["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"]
 
 
 @pytest.mark.parametrize("command", ["soulsteads-skillstore", "skillstore"])

@@ -88,28 +88,32 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Open the Linux desktop app
 
-From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9/docs/desktop-apps.md),
-build and install the desktop app:
+For a current native Rust source build, choose the
+[optional same-executable Linux desktop preview](../gui/README.md). Build with:
 
 ```sh
-python3 -B desktop/install_linux.py skillstore
+./build.sh --native-desktop --install-dir "$HOME/.soulsteads/bin"
 ```
 
-The installer puts the desktop executable under `~/.soulsteads/bin`. Start the
-local registry listener and open the console from the same graphical session.
+This is an explicit native build, not a separate desktop-helper installation.
+Start the local registry listener with the ordinary service or foreground
+setup, then run the installed CLI:
 
 ```sh
-soulsteads-skillstore app
+"$HOME/.soulsteads/bin/soulsteads-skillstore" app
 ```
 
-Run `skillstore-rust app` when using the candidate Rust executable. Both commands
-use the same separately installed desktop app. Sign in using your existing
-registry token in the console.
+Sign in with your existing registry token. A regular headless Rust build prints
+browser guidance instead of opening a window. It does not run a desktop helper,
+start the service, or consume a private setup file. The previously published
+Python CLI and older native releases are not changed by these source-build
+instructions. Earlier desktop-capable native packages still use their
+[separately installed helper](https://github.com/soulsteads/soulsteads-platform/blob/97401055e9d67fb5f1f304e7b2b3f0b4ff388663/docs/desktop-apps.md#build-and-install-on-linux).
 
-The `app` command uses `--port PORT` first, then the saved port in
+The native Rust `app` command uses `--port PORT` first, then the saved port in
 `~/.soulsteads/skillstore/desktop.port`, then the loopback port configured by
 `service install --web-settings /absolute/path.json`. The default is `8765`.
-The application-menu entry reads the saved desktop preference directly.
+An explicitly chosen port is useful for a foreground listener.
 
 A Skillstore web settings file contains the version, product, and local TCP
 port, for example `{"schema_version":1,"product":"skillstore","listen_port":18865}`.

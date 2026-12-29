@@ -8,8 +8,12 @@ use skillstore_port::{
 };
 use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
 
+#[allow(dead_code)] // Shared vendored port-preference contract also includes legacy dispatch.
 #[path = "../product_app/product_app.rs"]
 mod product_app;
+
+#[path = "../desktop_dispatch.rs"]
+mod desktop_dispatch;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(dead_code)] // The shared module also supplies contracts for other products.
@@ -33,14 +37,6 @@ Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-t
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
 Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
 The published Python CLI remains available for older installations.";
-
-const APP_HELP: &str = "Open the installed Linux Skillstore desktop app.
-Usage: skillstore-rust app [--port PORT]
-
-Start the local registry and sign in with your reviewer or agent token.
-Unless you override the port, app uses your saved desktop preference, the installed user service port, or 8765.
-Desktop installation guide
-https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9/docs/desktop-apps.md";
 
 const SERVICE_HELP: &str = "Install or control a Skillstore listener.
 Usage: skillstore-rust service ACTION [OPTIONS]
@@ -67,7 +63,7 @@ After installing a user definition, run skillstore-rust service start.";
 
 fn command_help(args: &[String]) -> String {
     match parse_global(args) {
-        Ok((_, "app", _)) => APP_HELP.to_owned(),
+        Ok((_, "app", _)) => desktop_dispatch::APP_HELP.to_owned(),
         Ok((_, "service", rest)) => match rest.first().map(String::as_str) {
             Some("install") => SERVICE_INSTALL_HELP.to_owned(),
             Some("uninstall") => "Usage: skillstore-rust service uninstall --yes [--json]\nRemove the user service definition and keep registry data and credentials.".to_owned(),
@@ -1676,18 +1672,17 @@ fn main() -> ExitCode {
                         .map_err(|_| Failure::usage("Choose a nonzero local port."))
                 })
                 .transpose()?;
+            let port = product_app::preferred_port("skillstore", port).map_err(Failure::io)?;
             #[cfg(target_os = "linux")]
-            let port = match product_app::preferred_port("skillstore", port).map_err(Failure::io)? {
+            let port = match port {
                 Some(port) => Some(port),
                 None => installed_user_web_port()?,
             };
-            return product_app::launch(
-                "skillstore",
-                port,
+            return desktop_dispatch::launch(
+                port.unwrap_or(8765),
                 options.get("open-setup").map(Path::new),
             )
-            .map(|()| None)
-            .map_err(Failure::io);
+            .map(|()| None);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {

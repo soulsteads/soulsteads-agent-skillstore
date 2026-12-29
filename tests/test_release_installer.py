@@ -170,21 +170,27 @@ fi
             "install.sh", "install-prefix.sh", "soulsteads-agent-skillstore.rb",
         ]
 
-    def prepare(self, target, version="0.4.0", *, app=False):
+    def prepare(self, target, version="0.4.0", *, app=None):
         asset = f"soulsteads-agent-skillstore-0.4.0-{target}.tar.gz"
         bundle = self.root / asset.removesuffix(".tar.gz")
         (bundle / "bin").mkdir(parents=True, exist_ok=True)
         for name in ("soulsteads-skillstore", "skillstore"):
-            app_help = """
-if [[ ${1:-} == app && ${2:-} == --help ]]; then
+            app_label = {
+                "legacy": "Open the installed Linux Skillstore desktop app.",
+                "headless": "Use the local Skillstore browser catalog (headless build).",
+                "combined": "Open the native Linux Skillstore window in this executable.",
+            }.get(app)
+            app_help = f"""
+if [[ ${{1:-}} == app && ${{2:-}} == --help ]]; then
+    echo "{app_label}"
     echo "Usage: skillstore-rust app [--port PORT]"
     exit 0
 fi
-if [[ ${1:-} == app ]]; then
+if [[ ${{1:-}} == app ]]; then
     touch "$FIXTURE/unexpected-app-launch"
     exit 1
 fi
-""" if app else ""
+""" if app_label else ""
             InstallerTests.script(bundle / "bin" / name, app_help + f'echo "skillstore-rust {version}"')
         with tarfile.open(self.root / asset, "w:gz") as archive:
             archive.add(bundle, arcname=bundle.name)
@@ -228,9 +234,11 @@ fi
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
     def test_native_install_guidance_uses_actual_cli_only_if_linux_app_help_is_supported(self):
         for os_name, arch, target, app in (
-            ("Linux", "x86_64", "linux-amd64", True),
-            ("Linux", "x86_64", "linux-amd64", False),
-            ("Darwin", "arm64", "macos-arm64", True),
+            ("Linux", "x86_64", "linux-amd64", "legacy"),
+            ("Linux", "x86_64", "linux-amd64", "headless"),
+            ("Linux", "x86_64", "linux-amd64", "combined"),
+            ("Linux", "x86_64", "linux-amd64", None),
+            ("Darwin", "arm64", "macos-arm64", "combined"),
         ):
             with self.subTest(target=target, app=app):
                 self.home = self.root / f"home with spaces-{target}-{app}"
@@ -241,8 +249,10 @@ fi
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(b"No registry or service was started.", result.stdout)
                 expected = str(self.home / ".soulsteads/bin/soulsteads-skillstore").replace(" ", "\\ ")
-                self.assertEqual((expected + " app").encode() in result.stdout, os_name == "Linux" and app)
-                self.assertEqual(b"desktop helper installation" in result.stdout, os_name == "Linux" and app)
+                self.assertEqual((expected + " app").encode() in result.stdout, os_name == "Linux" and app is not None)
+                self.assertEqual(b"desktop helper installation" in result.stdout, os_name == "Linux" and app == "legacy")
+                self.assertEqual(b"headless native CLI" in result.stdout, os_name == "Linux" and app == "headless")
+                self.assertEqual(b"Open the native Linux window" in result.stdout, os_name == "Linux" and app == "combined")
                 self.assertFalse((self.root / "unexpected-app-launch").exists())
                 self.assertFalse((self.home / ".soulsteads/skillstore/registry").exists())
 

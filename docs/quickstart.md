@@ -95,8 +95,9 @@ enter the reviewer token, and choose **Connect**. Start adding your own
 skills; the registry is empty. Existing registries and services are never
 overwritten.
 
-With a current-source CLI and the [installed Linux desktop app](usage.md#open-the-linux-desktop-app),
-run `soulsteads-skillstore app`. Use the same reviewer token file in the desktop
+With an explicitly desktop-enabled native source build, see the
+[Linux native window guide](usage.md#open-the-linux-desktop-app), then run
+`soulsteads-skillstore app`. Use the same reviewer token file in the desktop
 window. The agent token is for submitting and installing skills.
 
 ### Prepare only, or run without systemd
@@ -168,8 +169,10 @@ bash install.sh --prepare-service --installed-cli "$skillstore_cli"
 
 The first command creates an empty private registry and separate agent and
 reviewer token files. It prints their locations and keeps existing installations
-intact. To open a native window, [build and install the Linux desktop app](usage.md#open-the-linux-desktop-app)
-from a separate Soulsteads Platform source checkout. Then run:
+intact. To open a native window, use the
+[explicit same-executable Linux desktop build](usage.md#open-the-linux-desktop-app)
+before preparing the service. The ordinary headless build prints the browser
+address instead. Then run:
 
 ```sh
 "$skillstore_cli" app

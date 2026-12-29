@@ -62,8 +62,7 @@ For the explicitly selected native Linux prerelease, see [select a version](docs
 
 [Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the published v0.3.0 release predates it.
 
-For the Linux desktop app and `service` lifecycle commands, [install Skillstore
-from this source checkout](docs/quickstart.md#install-from-source).
+For native Rust `service` lifecycle commands, [install Skillstore from source](docs/quickstart.md#install-from-source). Linux users can explicitly choose the [same-executable desktop preview](gui/README.md); the ordinary build stays headless.
 
 [Start your own private registry](docs/quickstart.md#start-your-own-registry) · [Add your first skill](docs/quickstart.md#quickstart)
 

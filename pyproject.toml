@@ -32,7 +32,7 @@ exclude = ["/src/skillstore/web_assets"]
 "integrations/openclaw" = "skillstore/openclaw_plugins"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/.github", "/rust", "/platform", "/.gitmodules"]
+exclude = ["/.github", "/rust", "/platform", "/.gitmodules", "/gui"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "src/skillstore/web_assets" = "src/skillstore/web_assets"

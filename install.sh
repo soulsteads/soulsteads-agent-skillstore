@@ -827,8 +827,20 @@ print_native_app_next() {
      ( -n $native_version || $mode == source || ${native_launcher:-false} == true ) ]] || return 0
   if app_help=$("$launcher" app --help 2>/dev/null) &&
      [[ $app_help == *'Usage: skillstore-rust app '* ]]; then
-    printf 'Optional Linux native window (after registry setup and desktop helper installation):\n'
-    printf '  %q app\n' "$launcher"
+    case "$app_help" in
+      'Open the native Linux Skillstore window in this executable.'*)
+        printf 'Open the native Linux window after starting the registry:\n'
+        printf '  %q app\n' "$launcher";;
+      'Use the local Skillstore browser catalog (headless build).'*)
+        printf 'Browser catalog guidance for this headless native CLI:\n'
+        printf '  %q app\n' "$launcher";;
+      'Open the installed Linux Skillstore desktop app.'*)
+        # Maintain the exact older released Rust CLI experience; it still uses
+        # the separately installed helper, not the new combined variant.
+        printf 'Optional Linux native window (after registry setup and desktop helper installation):\n'
+        printf '  %q app\n' "$launcher";;
+      *) return 0;;
+    esac
     printf 'Desktop prerequisites: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md#open-the-linux-desktop-app\n'
   fi
 }

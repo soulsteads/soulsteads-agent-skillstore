@@ -54,34 +54,55 @@ def test_app_uses_the_fixed_installed_executable_and_port_order(tmp_path, native
         return subprocess.run([cli, *args], env=env, capture_output=True, text=True,
                               check=check, timeout=15)
 
-    missing = run("app", check=False)
-    assert missing.returncode not in (0, 23)
-    assert "~/.soulsteads/bin" in missing.stderr
-
-    launcher.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
-    launcher.chmod(0o755)
-    assert run("app").stdout.splitlines() == [""]
+    if native:
+        assert "http://127.0.0.1:8765/" in run("app").stdout
+        launcher.write_text('#!/bin/sh\nexit 99\n')
+        launcher.chmod(0o700)
+        assert "http://127.0.0.1:8765/" in run("app").stdout
+    else:
+        missing = run("app", check=False)
+        assert missing.returncode not in (0, 23)
+        assert "~/.soulsteads/bin" in missing.stderr
+        launcher.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        launcher.chmod(0o755)
+        assert run("app").stdout.splitlines() == [""]
 
     registry = tmp_path / "registry"
     run("init", registry, "--reviewer", "fixture")
     settings = tmp_path / "listener % settings.json"
     settings.write_text('{"schema_version":1,"product":"skillstore","listen_port":8878}')
     run("--store", registry, "service", "install", "--user", "--web-settings", settings)
-    assert run("app").stdout.splitlines() == ["--port", "8878"]
+    if native:
+        assert "http://127.0.0.1:8878/" in run("app").stdout
+    else:
+        assert run("app").stdout.splitlines() == ["--port", "8878"]
 
     preference = user_bin.parent / "skillstore" / "desktop.port"
     preference.parent.mkdir()
     preference.write_text("8879\n")
     # The Python entry point leaves the saved preference to the desktop app.
-    assert run("app").stdout.splitlines() == (["--port", "8879"] if native else [""])
+    if native:
+        assert "http://127.0.0.1:8879/" in run("app").stdout
+    else:
+        assert run("app").stdout.splitlines() == [""]
 
     setup = home / "private files" / "open-setup.html"
     preference.write_text("invalid\n")
     result = run("app", "--port", "8877", "--open-setup", setup)
-    assert result.stdout.splitlines() == ["--port", "8877", "--open-setup", str(setup)]
+    if native:
+        assert "http://127.0.0.1:8877/" in result.stdout
+        assert "No setup was opened." in result.stdout
+        assert str(setup) not in result.stdout and not setup.exists()
+        assert run("app", "--port", "0", check=False).returncode != 0
+        assert run("app", "--port", "8877", "--open-setup", "relative", check=False).returncode != 0
+    else:
+        assert result.stdout.splitlines() == ["--port", "8877", "--open-setup", str(setup)]
 
     launcher.chmod(0o777)
     preference.unlink()
-    unsafe = run("app", check=False)
-    assert unsafe.returncode not in (0, 23)
-    assert "~/.soulsteads/bin" in unsafe.stderr
+    if native:
+        assert "http://127.0.0.1:8878/" in run("app").stdout
+    else:
+        unsafe = run("app", check=False)
+        assert unsafe.returncode not in (0, 23)
+        assert "~/.soulsteads/bin" in unsafe.stderr
