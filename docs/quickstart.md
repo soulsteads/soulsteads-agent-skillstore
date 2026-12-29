@@ -32,6 +32,11 @@ The helper refuses to replace another executable. For a separate evaluation, cho
 
 ### Move a Python registry
 
+Save the installer locally to use flags. Rerun the standard Bash installer to upgrade the CLI in `~/.soulsteads/bin`.
+The installer verifies the selected release and switches both CLI names together.
+A service using a private executable retains its original build. Follow the
+registry upgrade steps below before switching that service to the new release.
+
 Stop the old listener and all writers. Back up the entire private registry, including the token files and `agent-library`, before opening it with a new version. Test `soulsteads-skillstore --store /path/to/copy verify`, inspect existing revisions and compare the installed target's status against a copy first. Keep the old launcher and service definition available. Switch the listener only after verification. Reuse the same registry root and web settings. Browser users sign in again after restart.
 
 To return to the earlier version, stop the native listener, preserve newer state separately and point the old launcher at the untouched backup. Do not run two services against the same registry. See [native qualification and cutover](../rust/README.md#rehearse-a-bounded-registry-cutover).
