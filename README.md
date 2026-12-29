@@ -33,39 +33,16 @@ The [browser catalog](docs/usage.md#browse-the-registry-in-a-browser) is for bro
 
 ## Quickstart
 
-The [source build](docs/quickstart.md#install-from-source) and [container](docs/containers.md) now run the Rust CLI and service. The root installer selects the latest published stable GitHub release; the verified v0.3.0 release is the Python build.
-
-**Linux compatibility**
-
-- **Tested installers:** Debian 13 (x86-64), both the default Python v0.3.0 stable release and the explicitly selected native v0.4.0 prerelease, without starting a service.
-- **Release requirements:** `curl` and either `sha256sum` or `shasum`. The stable Python release also needs Python 3.11+ and `uv`; native Linux archives need `tar` and glibc 2.39 or later. An incomplete explicit native prerelease also needs `jq`.
-- **Source and services:** The current `--source` installer requires `shasum` for pinned source verification; the Linux user-service setup requires a running systemd user session.
-- **Other distributions:** Native v0.4.0 CLI workflows passed in disposable Arch Linux and Fedora 45 x86-64 environments. Full Python installation and service setup there, and Omarchy itself, remain unverified.
-
-**Linux:** To install Skillstore and start its private user service, run this in a systemd login session. You’ll need `curl` and, for the published Python v0.3.0 release, Python 3.11+ and `uv`.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
-```
-
-Open the URL it prints and sign in with the reviewer token from the private file. Your registry starts empty, ready for your skills. Already installed via Homebrew? [Reuse that CLI for the service](docs/quickstart.md#use-a-homebrew-installed-cli).
-
-**CLI only (Linux or macOS):**
+Use your own account on Linux or macOS. The stable Python package needs
+Python 3.11 or newer and `uv`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
-This installs the CLI without a service, like [Homebrew](docs/release-channels.md). On macOS, initialize your registry before following the [LaunchAgent setup](docs/usage.md#macos-launchd).
-
-For the explicitly selected native Linux prerelease, see [select a version](docs/quickstart.md#select-a-version-or-build-from-source). An incomplete prerelease requires `jq` for verification; the default remains stable.
-
-[Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the published v0.3.0 release predates it.
-
-For the Linux desktop app and `service` lifecycle commands, [install Skillstore
-from this source checkout](docs/quickstart.md#install-from-source).
-
-[Start your own private registry](docs/quickstart.md#start-your-own-registry) · [Add your first skill](docs/quickstart.md#quickstart)
+[Start a private registry](docs/quickstart.md#start-your-own-registry),
+then [add your first skill](docs/quickstart.md#quickstart). You can review
+a skill in your browser before installing it into an agent.
 
 ## Guides
 

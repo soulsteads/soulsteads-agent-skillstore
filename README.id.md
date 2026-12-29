@@ -4,7 +4,7 @@
 
 Halaman ini adalah terjemahan lengkap README berbahasa Inggris; [versi Inggris](README.md) adalah acuan. Terjemahan tidak mengubah antarmuka atau perintah aplikasi.
 
-<!-- English source: README.md at d7f83c5b1ce7a54afb6b13469d55453d3ab1ffbc (blob 24e805e61e6783d69f81f6697a16bdccdf52a6a5). -->
+<!-- English source: README.md at d7f83c5b1ce7 (blob 24e805e61e67). -->
 
 ![Agent Skillstore — Tinjau skill sebelum digunakan.](assets/masthead.svg)
 
@@ -44,16 +44,6 @@ Skill dapat menyertakan berkas pendukung dan contoh selain instruksi. Katalog me
 <a name="quickstart"></a>
 
 ## Mulai cepat
-
-**Linux:** untuk memasang Skillstore dan memulai layanan pengguna privatnya, jalankan perintah ini dalam sesi login systemd. Anda memerlukan `curl` dan, untuk rilis Python v0.3.0 yang telah diterbitkan, Python 3.11+ dan `uv`.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
-```
-
-Buka URL yang dicetak dan masuk menggunakan token peninjau dari berkas privat. Registri mulai dalam keadaan kosong, siap menampung skill Anda. Sudah memasang melalui Homebrew? [Gunakan kembali CLI tersebut untuk layanan](docs/quickstart.md#use-a-homebrew-installed-cli).
-
-**Hanya CLI (Linux atau macOS):**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash

@@ -38,6 +38,9 @@ To return to the earlier version, stop the native listener, preserve newer state
 
 ## Install the stable release
 
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
 On Linux or macOS, run this as your own user. You will need Bash, `curl`, and `shasum`. The verified published Python v0.3.0 release also needs Python 3.11+, `uv`, and network access to the Python package index. A qualified native stable release uses `tar` and needs no Python or uv.
 
 ```bash
@@ -52,11 +55,11 @@ packages, see the [release guide](release-channels.md). For future native releas
 ### Select a version or build from source
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.3.0
+bash install.sh --version v0.3.0
 ```
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --source
+bash install.sh --source
 ```
 
 The first command explicitly selects the historical stable Python package. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling). Neither replaces an existing installation, starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
@@ -64,7 +67,7 @@ The first command explicitly selects the historical stable Python package. The s
 To try the published native v0.4.0 Linux prerelease on a fresh installation, explicitly select it (requires `jq` while the release is incomplete):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.4.0
+bash install.sh --version v0.4.0
 ```
 
 The installer verifies its exact published prerelease metadata and the selected platform archive against `SHA256SUMS` and GitHub's uploaded asset digest. Unavailable platforms and missing or mismatched checksums are refused. The default remains the latest stable Python release until a complete native stable release is published.
@@ -83,7 +86,7 @@ To set up the actual private browser catalog and API as a Linux user service,
 run from a login session with systemd user services:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
+bash install.sh --service
 ```
 
 ### Sign in to the new registry
@@ -104,7 +107,7 @@ window. The agent token is for submitting and installing skills.
 To prepare the registry and unit without starting systemd, run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service
+bash install.sh --prepare-service
 ```
 
 Use the printed command when ready. To run
@@ -128,7 +131,7 @@ another copy of Skillstore:
 
 ```bash
 launcher="$(brew --prefix soulsteads-agent-skillstore)/bin/soulsteads-skillstore"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service --installed-cli "$launcher"
+bash install.sh --service --installed-cli "$launcher"
 ```
 
 Only the setup script is fetched. It checks the selected stable installation,

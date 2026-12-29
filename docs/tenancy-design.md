@@ -9,7 +9,7 @@ whose optional second backend is PostgreSQL.
 ## Evidence and scope
 
 Initially reviewed main `d7f83c5` and [#110](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/110).
-Current source audit: main [`4827cb5`](https://github.com/soulsteads/soulsteads-agent-skillstore/commit/4827cb5ecff99a38be15424e6bbd378375c37875),
+Current source audit: main [`4827cb5`](https://github.com/soulsteads/soulsteads-agent-skillstore/commit/4827cb5ecff9),
 which includes native parity fixes (#110, #111), the single-registry system
 listener manifest (#113), one shared web asset tree (#123), and explicit
 Python named Git sources (#97). The supported release remains Python; the
@@ -56,7 +56,7 @@ authority or change the published installer pins.
   and [#105](https://github.com/soulsteads/soulsteads-agent-skillstore/pull/105)
   remain separate, unmerged stable-Python Manager launch, named owner and
   named operator work; #103 requests matching Rust enrollment. Manager main
-  [`d09fe99`](https://github.com/soulsteads/soulsteads-agent-manager/commit/d09fe99ba51d64fea2121c71e73148a13ff57a36)
+  [`d09fe99`](https://github.com/soulsteads/soulsteads-agent-manager/commit/d09fe99ba51d)
   still has a Router-specific Vault launch binding, not a Skillstore adapter.
   A real native Manager handoff requires separately reviewed paired product
   binding, verified enrollment and current-grant admission. Do not reuse
