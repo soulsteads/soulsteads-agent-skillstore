@@ -51,7 +51,7 @@ def process_tree(pid):
     return found
 
 
-def find_visible(window, text):
+def find_visible(window, text, roles=None):
     desktop = Atspi.get_desktop(0)
     owned = process_tree(window.pid)
     # Only the accessibility application belonging to the actual owned app
@@ -61,6 +61,7 @@ def find_visible(window, text):
         if application is not None and application.get_process_id() in owned:
             for node in nodes(application):
                 if (node.get_name() == text and
+                        (roles is None or node.get_role() in roles) and
                         node.get_state_set().contains(Atspi.StateType.SHOWING)):
                     return node
     return None
@@ -70,50 +71,32 @@ def visible(window, text):
     return find_visible(window, text) is not None
 
 
-def report_memory(window):
-    before = process_tree(window.pid)
-    total = {"Rss": 0, "Pss": 0}
-    missing = set()
-    for pid in before:
-        try:
-            fields = {}
-            for line in Path("/proc", str(pid), "smaps_rollup").read_text().splitlines():
-                key, _, value = line.partition(":")
-                if key in total:
-                    fields[key] = int(value.split()[0])
-            if fields.keys() != total.keys():
-                missing.add(pid)
-                continue
-            for key in total:
-                total[key] += fields[key]
-        except (FileNotFoundError, PermissionError, ProcessLookupError):
-            missing.add(pid)
-    after = process_tree(window.pid)
-    if missing or before != after:
-        print(f"Idle native process-tree RSS/PSS unavailable: {len(before)} initial "
-              f"processes, {len(missing)} unreadable, tree stability={before == after}.", flush=True)
-    else:
-        print(f"Measured idle native process tree ({len(before)} processes including renderer "
-              f"descendants): RSS {total['Rss']} KiB, PSS {total['Pss']} KiB.", flush=True)
-
-
 def activate_owned_window(window, env):
     # A disposable X11 window manager is present only in the hosted fixture.
     # Select the actual app's own window, never another desktop application.
-    result = subprocess.check_output(
-        ["xdotool", "search", "--onlyvisible", "--pid", str(window.pid)], env=env, text=True
-    )
-    ids = result.split()
-    assert len(ids) == 1, "expected one owned native window"
-    owned = ids[0]
-    subprocess.run(["xdotool", "windowactivate", "--sync", owned], env=env, check=True)
-    assert subprocess.check_output(["xdotool", "getactivewindow"], env=env, text=True).strip() == owned
+    def candidate():
+        result = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--pid", str(window.pid)],
+            env=env, capture_output=True, text=True, timeout=6
+        )
+        matches = []
+        for window_id in result.stdout.splitlines():
+            title = subprocess.run(["xdotool", "getwindowname", window_id],
+                                   env=env, capture_output=True, text=True, timeout=6)
+            if title.returncode == 0 and title.stdout.strip() == "Soulsteads Skillstore":
+                matches.append(window_id)
+        return matches[0] if len(matches) == 1 else None
+    owned = wait(candidate, "expected one owned native Skillstore window")
+    subprocess.run(["xdotool", "windowactivate", "--sync", owned],
+                   env=env, check=True, timeout=6)
+    assert subprocess.check_output(["xdotool", "getactivewindow"],
+                                   env=env, text=True, timeout=6).strip() == owned
     return owned
 
 
 def close_owned_window(window, env):
     activate_owned_window(window, env)
-    subprocess.run(["xdotool", "key", "alt+F4"], env=env, check=True)
+    subprocess.run(["xdotool", "key", "alt+F4"], env=env, check=True, timeout=6)
     assert window.wait(timeout=15) == 0, "native app must close normally"
 
 
@@ -136,7 +119,12 @@ def child(binary, argv, env, log):
 def qualify(headless, native):
     Atspi.init()
     assert headless.name == native.name == "soulsteads-skillstore"
-    with tempfile.TemporaryDirectory(prefix="skillstore-native-qa-") as temporary:
+    # Both binaries were explicitly installed under the private fixture scratch.
+    # Use that controlled parent rather than default /tmp's writable ancestry.
+    fixture_parent = native.parent.parent
+    assert fixture_parent == headless.parent.parent and fixture_parent.stat().st_uid == os.getuid()
+    assert fixture_parent.stat().st_mode & 0o077 == 0
+    with tempfile.TemporaryDirectory(prefix="skillstore-native-qa-", dir=fixture_parent) as temporary:
         root = Path(temporary)
         os.umask(0o077)
         keys = ("PATH", "LANG", "LC_ALL", "DISPLAY", "XAUTHORITY",
@@ -196,28 +184,58 @@ def qualify(headless, native):
                 # The only credential is a short-lived fixture token written
                 # privately by the actual native CLI. Type it into the local
                 # window without putting token bytes into process arguments or logs.
-                field = wait(lambda: find_visible(window, "Skillstore access token"), "actual token input")
+                field = wait(lambda: find_visible(window, "Skillstore access token",
+                                                  (Atspi.Role.ENTRY, Atspi.Role.TEXT, Atspi.Role.PASSWORD_TEXT)),
+                             "actual token input")
                 owned_window = activate_owned_window(window, env)
                 assert field.get_component_iface().grab_focus()
-                assert subprocess.check_output(["xdotool", "getactivewindow"], env=env, text=True).strip() == owned_window
+                assert subprocess.check_output(["xdotool", "getactivewindow"], env=env, text=True, timeout=6).strip() == owned_window
                 token_input = root / "token-input"
                 with token_input.open("xb") as stream:
                     stream.write(token.read_bytes().strip())
                 token_input.chmod(0o600)
                 try:
                     subprocess.run(["xdotool", "type", "--clearmodifiers", "--file", str(token_input)],
-                                   env=env, check=True, stdout=subprocess.DEVNULL)
-                    subprocess.run(["xdotool", "key", "Return"], env=env, check=True, stdout=subprocess.DEVNULL)
+                                   env=env, check=True, stdout=subprocess.DEVNULL, timeout=10)
+                    subprocess.run(["xdotool", "key", "Return"], env=env, check=True, stdout=subprocess.DEVNULL, timeout=6)
                 finally:
                     token_input.unlink()
                 wait(lambda: visible(window, "Disconnect") and visible(window, "Catalog release review"),
                      "actual reviewer token sign-in and role-specific catalog")
-                time.sleep(3)
                 assert window.poll() is None
-                report_memory(window)
                 close_owned_window(window, env)
             assert server.poll() is None and responding()
-            print("Actual Skillstore reviewer signed in through the same native executable; closing the window did not stop the existing registry.", flush=True)
+            # The WebKit profile persists the scoped session selector and the
+            # separate server cookie for the same local product and port.
+            # Reopening must not require the original reviewer token again.
+            with child(native, ["app", "--port", str(port)], env, root / "reopen.log") as window:
+                wait(lambda: visible(window, "Disconnect") and visible(window, "Catalog release review"),
+                     "same native profile restored the connected reviewer")
+                assert not visible(window, "Connect to your registry")
+                assert Path(f"/proc/{window.pid}/exe").resolve() == native.resolve()
+                disconnect = wait(lambda: find_visible(window, "Disconnect", (Atspi.Role.PUSH_BUTTON,)),
+                                  "actual native Disconnect button")
+                assert Atspi.Action.do_action(disconnect, 0)
+                def disconnected(window):
+                    connect = find_visible(window, "Connect", (Atspi.Role.PUSH_BUTTON,))
+                    field = find_visible(window, "Skillstore access token",
+                                         (Atspi.Role.ENTRY, Atspi.Role.TEXT, Atspi.Role.PASSWORD_TEXT))
+                    return (field is not None and visible(window, "Connect to your registry")
+                            and connect is not None and connect.get_state_set().contains(Atspi.StateType.ENABLED)
+                            and not visible(window, "Disconnect")
+                            and not visible(window, "Disconnected in this tab. The registry could not confirm the session ended."))
+                wait(lambda: disconnected(window), "reviewer disconnected and registry logout completed")
+                close_owned_window(window, env)
+            assert server.poll() is None and responding()
+            with child(native, ["app", "--port", str(port)], env, root / "signed-out.log") as window:
+                wait(lambda: disconnected(window),
+                     "same native profile returned to the enabled disconnected token form")
+                assert not visible(window, "Disconnect")
+                assert not visible(window, "Catalog release review")
+                assert Path(f"/proc/{window.pid}/exe").resolve() == native.resolve()
+                close_owned_window(window, env)
+            assert server.poll() is None and responding() and not sentinel.exists()
+            print("Native Skillstore connected one disposable reviewer, closed normally, restored the same profile, disconnected, and reopened signed out. The original private registry stayed running.", flush=True)
 
 
 if __name__ == "__main__":

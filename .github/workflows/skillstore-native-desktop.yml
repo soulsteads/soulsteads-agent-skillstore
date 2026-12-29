@@ -38,7 +38,7 @@ jobs:
           pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 libsoup-3.0
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
           bash scripts/verify-platform-checkout.sh
-      - name: Build and compare actual installed headless and GUI variants
+      - name: Build and verify actual installed headless and GUI variants
         run: |
           set -euo pipefail
           umask 077
@@ -53,17 +53,12 @@ jobs:
           for variant in headless gui; do
             binary="$scratch/$variant/soulsteads-skillstore"
             "$binary" --version
-            strip --strip-all -o "$scratch/$variant.stripped" "$binary"
-            stat -c "$variant stripped bytes: %s" "$scratch/$variant.stripped"
             readelf -d "$binary" > "$scratch/$variant-needed.txt"
           done
           if grep -E 'NEEDED.*(libgtk|libwebkit|libsoup)' "$scratch/headless-needed.txt"; then exit 1; fi
           grep -E 'NEEDED.*libwebkit' "$scratch/gui-needed.txt"
-          headless_bytes=$(stat -c %s "$scratch/headless.stripped")
-          gui_bytes=$(stat -c %s "$scratch/gui.stripped")
-          printf 'Measured native GUI stripped delta: %s bytes\n' "$((gui_bytes - headless_bytes))"
           [[ -z $(git status --porcelain --untracked-files=no) ]]
-      - name: Open actual Skillstore registry UI in the same executable
+      - name: Qualify native Skillstore reviewer, restore and disconnect
         run: |
           set -euo pipefail
           scratch="$SKILLSTORE_NATIVE_QA"
