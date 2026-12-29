@@ -1,6 +1,8 @@
 //! Substituted only in the explicitly staged Linux GUI source; same CLI.
 use std::path::Path;
 
+pub(super) const DESKTOP_MODE: &str = "integrated";
+
 pub(super) const APP_HELP: &str = "Open the native Linux Skillstore window in this executable.
 Usage: skillstore-rust app [--port PORT]
 

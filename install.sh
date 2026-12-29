@@ -302,6 +302,7 @@ else
     cp -R "$work/$bundle/." "$prefix/"
     trap 'rm -rf -- "$work"' EXIT
 fi
+printf 'Default browser catalog URL after starting a registry: http://127.0.0.1:8765/ (use your configured port if different).\n'
 
 )
 
@@ -381,7 +382,8 @@ pinned build verifier.
 
   --version vX.Y.Z   Select an exact supported release (CLI only).
                      An incomplete published native prerelease requires jq.
-  --source           Build official main with its native build.sh (CLI only).
+  --source           Build official main with its native headless build.sh (CLI only).
+                     See gui/README.md for a separate explicit native desktop source build.
   --demo             Run a disposable review demo with the stable release.
   --installed        Run the demo using soulsteads-skillstore already on PATH.
 
@@ -819,30 +821,29 @@ else
   ln -s "${cli%/*}/skillstore" "$bin/skillstore"
 fi
 
-# Guidance only: this never opens a window or starts a listener. The legacy
-# Python release and macOS packages must not be advertised as native apps.
+# Guidance only: this never opens a window or starts a listener.
 print_native_app_next() {
-  local launcher=$1 app_help
+  local launcher=$1 help desktop_mode
   [[ $platform == Linux &&
      ( -n $native_version || $mode == source || ${native_launcher:-false} == true ) ]] || return 0
-  if app_help=$("$launcher" app --help 2>/dev/null) &&
-     [[ $app_help == *'Usage: skillstore-rust app '* ]]; then
-    case "$app_help" in
-      'Open the native Linux Skillstore window in this executable.'*)
-        printf 'Open the native Linux window after starting the registry:\n'
-        printf '  %q app\n' "$launcher";;
-      'Use the local Skillstore browser catalog (headless build).'*)
-        printf 'Browser catalog guidance for this headless native CLI:\n'
-        printf '  %q app\n' "$launcher";;
-      'Open the installed Linux Skillstore desktop app.'*)
-        # Maintain the exact older released Rust CLI experience; it still uses
-        # the separately installed helper, not the new combined variant.
-        printf 'Optional Linux native window (after registry setup and desktop helper installation):\n'
-        printf '  %q app\n' "$launcher";;
-      *) return 0;;
-    esac
-    printf 'Desktop prerequisites: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md#open-the-linux-desktop-app\n'
+  help=$("$launcher" --help 2>/dev/null) || return 0
+  desktop_mode=$(grep '^Desktop mode:' <<< "$help" || :)
+  if [[ $desktop_mode == 'Desktop mode: integrated' ]]; then
+    printf 'Open the native Linux window after starting the registry:\n'
+    printf '  %q app\n' "$launcher"
+  elif [[ $desktop_mode == 'Desktop mode: headless' ]]; then
+    printf 'Browser catalog guidance for this headless native CLI (uses the saved or installed port):\n'
+    printf '  %q app\n' "$launcher"
+  elif [[ -z $desktop_mode ]] &&
+       grep -Fxq 'Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.' <<< "$help" &&
+       [[ $("$launcher" --version 2>/dev/null) == 'skillstore-rust 0.4.0' ]]; then
+    # Verified historical published Rust CLI: separate helper, not combined.
+    printf 'Optional Linux native window (after registry setup and desktop helper installation):\n'
+    printf '  %q app\n' "$launcher"
+  else
+    return 0
   fi
+  printf 'Desktop prerequisites: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md#open-the-linux-desktop-app\n'
 }
 
 if [[ $reuse == true ]]; then
@@ -856,6 +857,7 @@ else
 fi
 if [[ $mode == cli || $mode == source ]]; then
   printf 'No registry or service was started. To set up your own registry: https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/quickstart.md#start-your-own-registry\n'
+  printf 'Default browser catalog URL after starting a registry: http://127.0.0.1:8765/ (use your configured port if different).\n'
   print_native_app_next "$bin/soulsteads-skillstore"
   printf 'Installed in %s seconds (elapsed).\n' "$SECONDS"
   return 0

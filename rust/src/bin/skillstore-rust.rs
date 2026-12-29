@@ -72,7 +72,7 @@ fn command_help(args: &[String]) -> String {
             }
             _ => SERVICE_HELP.to_owned(),
         },
-        _ => HELP.to_owned(),
+        _ => format!("{HELP}\nDesktop mode: {}", desktop_dispatch::DESKTOP_MODE),
     }
 }
 

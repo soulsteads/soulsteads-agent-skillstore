@@ -34,7 +34,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             librsvg2-dev libxdo-dev libayatana-appindicator3-dev xvfb xauth dbus-x11 \
-            xdotool at-spi2-core gir1.2-atspi-2.0 python3-gi
+            xdotool openbox at-spi2-core gir1.2-atspi-2.0 python3-gi
           pkg-config --exists 'webkit2gtk-4.1 >= 2.40' gtk+-3.0 libsoup-3.0
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
           bash scripts/verify-platform-checkout.sh
@@ -69,5 +69,11 @@ jobs:
           scratch="$SKILLSTORE_NATIVE_QA"
           mkdir -m 700 "$scratch/runtime"
           env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$scratch/runtime" \
-            xvfb-run -a dbus-run-session -- /usr/bin/python3 -B tests/native-desktop-qualification.py \
-            "$scratch/headless/soulsteads-skillstore" "$scratch/gui/soulsteads-skillstore"
+            xvfb-run -a dbus-run-session -- bash -c '
+              set -e
+              openbox >"$1/window-manager.log" 2>&1 &
+              wm=$!
+              trap "kill $wm 2>/dev/null || :; wait $wm 2>/dev/null || :" EXIT
+              /usr/bin/python3 -B tests/native-desktop-qualification.py \
+                "$1/headless/soulsteads-skillstore" "$1/gui/soulsteads-skillstore"
+            ' bash "$scratch"

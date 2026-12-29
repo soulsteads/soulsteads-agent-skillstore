@@ -16,7 +16,7 @@ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLO
 [[ $(git -C "$stage/platform-git" rev-parse FETCH_HEAD) == "$pin" ]]
 git -C "$stage/platform-git" -c tar.umask=0002 archive --format=tar "$pin" > "$stage/platform-source.tar"
 printf '%s  %s\n' "$digest" "$stage/platform-source.tar" | sha256sum -c -
-git -C "$stage/platform-git" show "$pin:desktop/stage_source.py" > "$stage/stage_source.py"
+tar -xOf "$stage/platform-source.tar" desktop/stage_source.py > "$stage/stage_source.py"
 python3 -B "$stage/stage_source.py" "$stage/platform-source.tar" "$pin" "$digest" "$stage/platform"
 python3 -B "$stage/platform/desktop/stage_assets.py"
 python3 -B "$stage/platform/desktop/stage_assets.py" --check

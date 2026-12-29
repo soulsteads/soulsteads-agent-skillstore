@@ -1,6 +1,8 @@
 //! Headless native Skillstore app guidance; no separately installed executable.
 use std::path::Path;
 
+pub(super) const DESKTOP_MODE: &str = "headless";
+
 pub(super) const APP_HELP: &str = "Use the local Skillstore browser catalog (headless build).
 Usage: skillstore-rust app [--port PORT]
 

@@ -175,22 +175,24 @@ fi
         bundle = self.root / asset.removesuffix(".tar.gz")
         (bundle / "bin").mkdir(parents=True, exist_ok=True)
         for name in ("soulsteads-skillstore", "skillstore"):
-            app_label = {
-                "legacy": "Open the installed Linux Skillstore desktop app.",
-                "headless": "Use the local Skillstore browser catalog (headless build).",
-                "combined": "Open the native Linux Skillstore window in this executable.",
-            }.get(app)
+            help_lines = {
+                "legacy": "Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.",
+                "headless": "Desktop mode: headless",
+                "combined": "Desktop mode: integrated",
+                "unsupported": "Desktop mode: unsupported",
+                "near": "Unrelated text Desktop mode: integrated",
+                "conflicting": "Desktop mode: integrated\nDesktop mode: headless",
+            }.get(app, "Skillstore CLI")
             app_help = f"""
-if [[ ${{1:-}} == app && ${{2:-}} == --help ]]; then
-    echo "{app_label}"
-    echo "Usage: skillstore-rust app [--port PORT]"
+if [[ ${{1:-}} == --help ]]; then
+    printf '%s\n' '{help_lines}'
     exit 0
 fi
 if [[ ${{1:-}} == app ]]; then
     touch "$FIXTURE/unexpected-app-launch"
     exit 1
 fi
-""" if app_label else ""
+"""
             InstallerTests.script(bundle / "bin" / name, app_help + f'echo "skillstore-rust {version}"')
         with tarfile.open(self.root / asset, "w:gz") as archive:
             archive.add(bundle, arcname=bundle.name)
@@ -238,6 +240,9 @@ fi
             ("Linux", "x86_64", "linux-amd64", "headless"),
             ("Linux", "x86_64", "linux-amd64", "combined"),
             ("Linux", "x86_64", "linux-amd64", None),
+            ("Linux", "x86_64", "linux-amd64", "unsupported"),
+            ("Linux", "x86_64", "linux-amd64", "near"),
+            ("Linux", "x86_64", "linux-amd64", "conflicting"),
             ("Darwin", "arm64", "macos-arm64", "combined"),
         ):
             with self.subTest(target=target, app=app):
@@ -248,8 +253,9 @@ fi
                 result = self.run_install(os_name, arch)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(b"No registry or service was started.", result.stdout)
+                self.assertIn(b"Default browser catalog URL after starting a registry: http://127.0.0.1:8765/", result.stdout)
                 expected = str(self.home / ".soulsteads/bin/soulsteads-skillstore").replace(" ", "\\ ")
-                self.assertEqual((expected + " app").encode() in result.stdout, os_name == "Linux" and app is not None)
+                self.assertEqual((expected + " app").encode() in result.stdout, os_name == "Linux" and app in ("legacy", "headless", "combined"))
                 self.assertEqual(b"desktop helper installation" in result.stdout, os_name == "Linux" and app == "legacy")
                 self.assertEqual(b"headless native CLI" in result.stdout, os_name == "Linux" and app == "headless")
                 self.assertEqual(b"Open the native Linux window" in result.stdout, os_name == "Linux" and app == "combined")

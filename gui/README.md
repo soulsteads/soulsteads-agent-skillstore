@@ -30,6 +30,9 @@ gitlink, wheel, and default release/build paths remain independent. Missing
 GTK/WebKit prerequisites cause a clear refusal, never an implicit system
 package installation.
 
+The public root installer still selects the existing verified CLI releases; its
+`--source` option builds headless. It does not download or choose a combined GUI release.
+
 This is a source-build preview pending shared and product native qualification,
 not a published GUI archive. Native macOS support and published GUI packages
 remain separate gates. The former separately installed Linux helper remains
