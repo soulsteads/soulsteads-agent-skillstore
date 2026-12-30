@@ -254,6 +254,8 @@ filenames and `:` in package metadata.
   Skillstore does not edit native configuration or grant execution permissions.
 - [Connect Hermes to a shared registry](usage.md#hermes-with-a-remote-registry-and-local-backups)
   over stdio MCP and enable private skills-only backups on the agent host.
+- [Set up automatic backups and reviewed updates](automatic-skill-sync.md)
+  for Hermes, OpenClaw, or Soulsteads Agent Harness in either source build.
 - [Use the native Hermes Skillstore plugin](usage.md#native-hermes-skillstore-plugin)
   to find, preview, and install reviewed skills without MCP.
 - [Submit skill updates through MCP](usage.md#contribute-a-skill-through-mcp)

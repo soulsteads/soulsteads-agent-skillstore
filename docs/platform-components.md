@@ -52,9 +52,20 @@ python3 -I -B scripts/verify-platform-components.py \
   --wheel dist/your-package.whl --sdist dist/your-package.tar.gz
 ```
 
-The Python package check refuses mismatched helper or UI component bytes,
-including the independently pinned palette manifest,
-as well as the full Platform checkout or Git metadata. The native product
-uses the same canonical product assets through the fixed repository-relative link, flattened by Cargo packaging; root LICENSE and NOTICE cover both packages. It compiles the theme into its existing stylesheet route; see the
-[native qualification guide](../rust/README.md#refresh-the-shared-dashboard-palette). The product package
-workflow also runs product-owned installation and behavior tests.
+The verifier checks the exact helper, UI, SQL and sync plugin bytes in the
+wheel and source distribution. It also checks the independently pinned
+palette manifest and rejects Git metadata or a full Platform checkout.
+Each of the following sources serves both implementations.
+
+| Canonical source | Native build link | Use |
+| --- | --- | --- |
+| `src/skillstore/web_assets` | `rust/web_assets` | HTML, CSS, scripts, icons, issue descriptions and shared palette |
+| `src/skillstore/sync_sql` | `rust/sync_sql` | Database schema, directory, group delivery and withdrawal queries |
+| `plugins/skillstore-sync` | `rust/host_plugins/hermes` | Hermes adapter and portable helper |
+| `integrations/openclaw/skillstore-sync` | `rust/host_plugins/openclaw` | OpenClaw adapter and manifest |
+
+Cargo flattens those links into regular files in the packaged crate. The
+container builds directly from the same sources. Only the UI allowlist is
+served over HTTP. The CLI exports adapters locally with `sync-plugin`.
+See the [native qualification guide](../rust/README.md#refresh-the-shared-dashboard-palette).
+The product package workflow also runs product-owned installation and behavior tests.

@@ -102,6 +102,22 @@ fn digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
+/// Operator directory identities only. Multiple credentials for the same
+/// profile must not duplicate the agent or expose token metadata.
+pub(crate) fn registered_agents(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let root = open_root(root)?;
+    let Some(access) = open_access(&root)? else {
+        return Ok(Default::default());
+    };
+    Ok(load(&access)?
+        .into_values()
+        .filter(|entry| {
+            entry.kind == "agent" && crate::tracked_schema::owner_id(&entry.actor).is_ok()
+        })
+        .map(|entry| entry.actor)
+        .collect())
+}
+
 /// Opaque lookup key, constructed only by parsing a bearer header. It is
 /// never accepted as a credential on the wire.
 #[derive(Clone)]

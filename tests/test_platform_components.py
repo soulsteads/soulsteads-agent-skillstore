@@ -64,7 +64,8 @@ class PlatformComponentsTests(unittest.TestCase):
             wheel = root / "test.whl"
             sdist = root / "test.tar.gz"
             extras = {"submodule": "platform/LICENSE", "gitmodules": ".gitmodules", "git-metadata": ".git/config"}
-            for bad in (None, "tamper", "theme-tamper", "missing-asset", *extras):
+            queries = VERIFY["sync_queries"]()
+            for bad in (None, "tamper", "theme-tamper", "missing-asset", "missing-query", "missing-adapter", *extras):
                 with zipfile.ZipFile(wheel, "w") as archive:
                     for name, content in expected.items():
                         archive.writestr(f"{WHEEL_PACKAGE}/_platform/{name}", content + (b"x" if bad == "tamper" and name == "platform_json_pairs.py" else b""))
@@ -72,12 +73,22 @@ class PlatformComponentsTests(unittest.TestCase):
                         if bad == "missing-asset" and name == "app.js":
                             continue
                         archive.writestr(f"{WHEEL_PACKAGE}/web_assets/{name}", data + (b"x" if bad == "theme-tamper" and name.endswith("theme.css") else b""))
+                    if bad != "missing-query":
+                        for name, data in queries.items():
+                            archive.writestr(f"{WHEEL_PACKAGE}/sync_sql/{name}", data)
+                    if bad != "missing-adapter":
+                        for name, data in VERIFY["sync_plugins"](WHEEL_PACKAGE).items():
+                            archive.writestr(name, data)
                     if bad in extras:
                         archive.writestr(extras[bad], b"unexpected")
                 with tarfile.open(sdist, "w:gz") as archive:
                     files = {f"{PACKAGE}/_platform/{name}": content for name, content in expected.items()}
                     files["platform-components.pin.json"] = pin
                     files.update({f"{PACKAGE}/web_assets/{name}": data for name, data in theme.items()})
+                    if bad != "missing-query":
+                        files.update({f"{PACKAGE}/sync_sql/{name}": data for name, data in queries.items()})
+                    if bad != "missing-adapter":
+                        files.update(VERIFY["sync_plugins"](PACKAGE))
                     if bad == "missing-asset":
                         del files[f"{PACKAGE}/web_assets/app.js"]
                     if bad in extras:
@@ -112,6 +123,12 @@ class PlatformComponentsTests(unittest.TestCase):
                     shutil.copyfile(ROOT / name, root / name)
                 (root / PACKAGE).mkdir(parents=True)
                 shutil.copytree(ROOT / PACKAGE / "_platform", root / PACKAGE / "_platform", ignore=shutil.ignore_patterns("__pycache__"))
+                queries = VERIFY["sync_queries"]()
+                shutil.copytree(ROOT / PACKAGE / "sync_sql", root / PACKAGE / "sync_sql")
+                for name, data in VERIFY["sync_plugins"](PACKAGE).items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
                 for name, data in theme.items():
                     path = root / PACKAGE / "web_assets" / name
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,8 +150,14 @@ class PlatformComponentsTests(unittest.TestCase):
                         if case == "theme-wheel" and name.endswith("theme.css"):
                             data += b"changed"
                         archive.writestr(f"{WHEEL_PACKAGE}/web_assets/{name}", data)
+                    for name, data in queries.items():
+                        archive.writestr(f"{WHEEL_PACKAGE}/sync_sql/{name}", data)
+                    for name, data in VERIFY["sync_plugins"](WHEEL_PACKAGE).items():
+                        archive.writestr(name, data)
                 with tarfile.open(sdist, "w:gz") as archive:
                     files = {f"{PACKAGE}/_platform/{name}": data for name, data in expected.items()}
+                    files.update({f"{PACKAGE}/sync_sql/{name}": data for name, data in queries.items()})
+                    files.update(VERIFY["sync_plugins"](PACKAGE))
                     files["platform-components.pin.json"] = pin
                     files.update({f"{PACKAGE}/web_assets/{name}": data for name, data in theme.items()})
                     for name, data in files.items():

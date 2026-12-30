@@ -681,6 +681,17 @@ def test_browser_restores_private_revision_as_new(tmp_path, browser_server):
             with page.expect_download() as restored_download:
                 guidance.get_by_role('button', name='Download restored revision').click()
             assert restored_download.value.path().read_bytes() == agent.tracked_package('sample-skill', 3)
+            guidance.get_by_role('button', name='Build profile resume request').click()
+            dialog = page.get_by_role('dialog')
+            dialog.get_by_label('Agent profile directory').fill('/srv/agents/author')
+            dialog.get_by_role('button', name='Generate resume request').click()
+            complete = json.loads(dialog.locator('.snippet pre').inner_text())
+            assert complete['resume'] == request['resume']
+            assert complete['profile_sync'] == {'backup': True, 'request_timeout_secs': 10}
+            assert complete['state_dir'] == '/srv/agents/author/skillstore-sync'
+            assert complete['owner'] == 'browser-agent' and complete['profile'] == complete['root']
+            assert owner_key not in dialog.inner_text() and operator_key not in dialog.inner_text()
+            dialog.get_by_role('button', name='Close', exact=True).click()
 
             # Submit revision 1, then make a new private edit before reviewing.
             disconnect.click()

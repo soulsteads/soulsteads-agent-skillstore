@@ -15,6 +15,7 @@ not an automatic local update.
 | Share a package as an installable release | Registry submit, independent review, then exact-version preview/install | An authorized reviewer approves the exact digest; target recovery uses the local receipt, snapshots, and transaction record |
 | Replace a locally managed skill target | `preview`, `install`, `rollback`, or `uninstall` against that target | The operator selects the exact reviewed version; a registered session or local edits block replacement |
 | Keep private history of a skills tree | `tracking backup` and `tracking restore` | The tree owner controls snapshots; restore writes a new recovery directory and never publishes or merges into a live target |
+| Back up and update multiple agents | [Automatic sync](automatic-skill-sync.md) for Hermes, OpenClaw and Agent Harness | Each agent chooses its local policy. An independent reviewer approves every group release for the named recipients. |
 | Keep version history for an individual agent in the central registry | [Agent skills](#agent-skills-and-global-approval) | The owner or a designated operator saves private revisions; only an independent review can publish a submitted revision globally |
 
 Use [tracked Agent Homes](#tracked-agent-homes) for a Home-owned import rather
@@ -258,6 +259,11 @@ the normal CLI and private files, not `Environment=` values in the unit.
 
 Open the registry's HTTPS root URL and enter a Skillstore access token.
 
+In the current source builds, **Display settings** controls appearance,
+spacing, startup section, layout, sort order and page size. Saving preferences
+stores display choices in this browser. Bookmarks last for the current session.
+Use **Compare any two releases** to inspect changes outside the latest pair.
+
 - **Global catalog:** Search skills, inspect and compare releases, or download
   a version. Open **Read skill instructions** on a reviewed release for the
   reading view or **View SKILL.md source** for the exact source. Submit a
@@ -270,7 +276,16 @@ Open the registry's HTTPS root URL and enter a Skillstore access token.
 - **Agent skills:** Agent tokens use their own library. An explicitly designated
   operator can select an agent library. Save a package as a new private revision,
   inspect or download older revisions, restore an older revision as a new one,
-  or submit a specific revision for review.
+  or submit a specific revision for review. Operators can filter registered
+  agents by runtime, ID, group or sync status, including missing and old reports.
+  **Set up an agent** generates host configuration, plugin commands,
+  an [offline backup preview](automatic-skill-sync.md#preview-a-backup-offline)
+  and a [manual sync request](automatic-skill-sync.md#connect-an-agent).
+- **Sync groups** let an operator choose a publisher, recipients and approved
+  skills. **Check setup and approvals** shows group membership, the latest
+  submitted revision and the most recent approval. Expand the confirmation
+  count to see which recipients reported the current approved revision
+  installed and clean. Check the timestamps before acting on older reports.
 - **Agent revision review:** An authorized human reviewer can read, download, and
   decide the submitted snapshot, including a first submission. The
   instruction view reads the exact pinned package. The agent's other
@@ -316,7 +331,8 @@ process-local browser sessions with the same reload, restart and revocation
 boundaries; see the [Rust candidate guide](../rust/README.md).
 
 If your HTTPS reverse proxy restricts requests by path, forward exact matches
-for `/`, `/ui/app.js`, `/ui/app.css`, and `/ui/favicon.svg` alongside the existing
+for `/`, `/ui/app.js`, `/ui/agents.js`, `/ui/library.js`, `/ui/app.css`,
+`/ui/sync-issues.json` and `/ui/favicon.svg` alongside the existing
 RPC and health paths. For Python browser sessions or the current native
 candidate built from source, also forward POST requests to
 `/v1/browser/session`, `/v1/browser/rpc`, and `/v1/browser/logout` on the same
@@ -621,9 +637,9 @@ enabled. The `--actor` option cannot select another identity over HTTP.
 
 ### Agent profiles and promotion audiences
 
-The native service gives each agent ID a private profile. In **Agent skills**, open a profile to see skill and revision counts, inspect earlier revisions, download assigned releases or check **Promotion history**. The first save creates the history for a skill. **Use current revision for update** fills in its current revision number. Restoring a previous revision appends its contents to the history.
+Both current services give each agent ID a private profile. In **Agent skills**, open a profile to see skill and revision counts, inspect earlier revisions, download assigned releases or check **Promotion history**. The first save creates the history for a skill. **Use current revision for update** fills in its current revision number. Restoring a previous revision appends its contents to the history.
 
-The native CLI uses the same profile. Connect to the registry URL with the appropriate bearer token for each role. A designated operator adds `--owner ID` to act on a specific profile.
+The Python and native CLIs use the same profile. Connect to the registry URL with the appropriate bearer token for each role. A designated operator adds `--owner ID` to act on a specific profile.
 
 ```sh
 # As the author
@@ -715,8 +731,10 @@ existing history intact and does not enable ongoing synchronization.
 
 ## Automatically save skill changes
 
-Enable private revision saves and optional pending review for enrolled Hermes
-or OpenClaw skills in the [Skillstore Sync plugin guide](automatic-skill-sync.md).
+Follow the [multi-agent sync guide](automatic-skill-sync.md) to connect
+Hermes, OpenClaw workspaces or Soulsteads Agent Harness. Choose backup,
+reviewed updates, group delivery and local filters per agent. A manual save
+or a token alone leaves automatic sync off.
 
 ## Track skills from Git
 
@@ -842,6 +860,7 @@ soulsteads-skillstore --store ./registry install demo-skill --version 1.0.0 \
 | `pi` | project | Project directory | `.agents/skills` | true |
 | `pi` | profile | Explicit Pi agent directory, e.g. `~/.pi/agent` | `skills` | true |
 | `soulsteads` | profile | Exact tracked Agent Home directory | `skills` | false |
+| `soulsteads-harness` | profile | Operator-managed Harness profile with a configured `skills` root | `skills` | true |
 
 Managed targets accept the named arguments on `install`, `preview`, `status`,
 `rollback`, `uninstall`, `migrate-state`, `session-begin`, `session-end`, and
@@ -862,10 +881,11 @@ soulsteads-skillstore --store ./registry install my-skill --version 1.0.0 --targ
 soulsteads skill install AGENT STAGING/my-skill
 ```
 
-Import only the skill directory and leave Skillstore's state beside staging. For the
-native Soulsteads Harness or an unlisted harness, use an operator-configured
-`--target` with a compatible loader or stage the package for native import.
-Revalidate native discovery and behavior before adoption.
+Import only the skill directory and leave Skillstore's state beside staging.
+For a separate, operator-managed Agent Harness profile, choose
+`--harness soulsteads-harness --scope profile --root /srv/agent` and configure
+`/srv/agent/skills` in the Harness configuration. Keep tracked Agent Homes
+under their own native import workflow.
 
 ## Updates, proposals, and sessions
 
@@ -874,8 +894,9 @@ Revalidate native discovery and behavior before adoption.
 Keep registry review and target replacement as two decisions. A contributor
 submits a version or proposal; a different authorized reviewer inspects the
 content and approves the exact digest; then an operator previews and adopts an
-exact reviewed version in one selected target. No registry action polls, pushes,
-or installs a later version automatically.
+exact reviewed version in one selected target. An operator can also opt in to
+[automatic updates](automatic-skill-sync.md) on the agent host for clean,
+managed installations. The registry never pushes files to an agent.
 
 #### Prepare for a safe target change
 
@@ -891,8 +912,9 @@ them rather than guessing which bytes should win.
 #### Inspect, review and adopt an exact version
 
 Submit a new version, have a different authorized human reviewer approve it,
-then preview and install it selectively. `install` targets one exact version;
-there is no automatic update service. It refuses to overwrite unowned
+then preview and install it selectively. `install` targets one exact version.
+Future updates require another install or a local sync policy. Skillstore
+refuses to overwrite unowned
 directories or local edits. Keep edits in a separate copy before restoring the
 installed version to its original bytes or submitting a proposal.
 `diff NAME OLD NEW` shows release changes. `propose NAME DIRECTORY

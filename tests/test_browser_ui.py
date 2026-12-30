@@ -172,6 +172,9 @@ def test_browser_routes_and_authentication():
             for path, content_type in [
                 ('/', 'text/html'),
                 ('/ui/app.js', 'text/javascript'),
+                ('/ui/library.js', 'text/javascript'),
+                ('/ui/agents.js', 'text/javascript'),
+                ('/ui/sync-issues.json', 'application/json'),
                 ('/ui/app.css', 'text/css'),
                 ('/ui/favicon.svg', 'image/svg+xml'),
             ]:

@@ -89,6 +89,30 @@ reviewed catalog search and inspection. It does not expose drafts, approvals,
 installation targets, or private tracking snapshots. Installation still runs
 locally through the CLI, stdio MCP, or native plugin.
 
+## Agent libraries and reviewed delivery
+
+The Python and Rust registries use the same application ID, revision and
+review schema, and optional [sync tables](../src/skillstore/sync_sql).
+The same-origin web UI under `src/skillstore/web_assets` is packaged with
+Python and compiled into the native server. Both authorize actions against
+the current token and reviewer policy. The directory is an operator view.
+The registry receives a bounded last-pass summary with counts and known
+issue codes. Recipients confirm only the opaque ticket IDs of clean group
+installs. Both servers check each ticket against its approved release, current
+group generation and exact audience. Only the group view matches those IDs
+to the latest approved revisions. Detailed host paths and local inclusion
+lists stay on the host.
+
+The host starts `auto-sync`. A per-profile journal binds the agent, registry
+and skill location. The helper only backs up authored packages against the
+expected private head. Delivery to a group is a separate selected-agent
+review tied to its current generation, the digest, and exact recipient list.
+After approval a recipient downloads and verifies the assigned package and
+checks that the offer is still active before committing under the install
+lock. A generation change closes old pending reviews atomically. Existing
+approved grants and local installations remain available. For configuration
+and recovery see [automatic sync](automatic-skill-sync.md).
+
 ## Example: reviewed release to a local install
 
 ```mermaid
@@ -111,7 +135,8 @@ sequenceDiagram
 The example has two intentional decision points. Review is independent of the
 submitter and binds to the exact digest. Adoption is also explicit: the
 operator previews an exact reviewed version, then installs it into one target.
-There is no automatic update service. A later rollback restores a locally
+An optional agent-side policy can adopt subsequent reviewed versions of
+clean managed installations from the same registry. A rollback restores a locally
 retained version without contacting the registry, but still refuses local
 changes or active registered sessions. A pending target transaction is recovered
 at the target; a pending registry transaction is recovered when the store is

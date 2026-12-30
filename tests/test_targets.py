@@ -74,7 +74,7 @@ def test_target_plan_is_read_only(run_cli, tmp_path):
 
 @pytest.mark.parametrize(("harness", "directory"), [
     ("codex", ".agents/skills"), ("claude-code", ".claude/skills"),
-    ("pi", "skills"), ("opencode", "skills"),
+    ("pi", "skills"), ("opencode", "skills"), ("soulsteads-harness", "skills"),
 ])
 def test_qualified_profile_targets_are_managed_and_leave_unused_roots_read_only(run_cli, tmp_path, harness, directory):
     named = ("--harness", harness, "--scope", "profile", "--root", tmp_path)

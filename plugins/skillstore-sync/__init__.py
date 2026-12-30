@@ -21,7 +21,18 @@ _STATUSES = {
     "review-guard-unsupported",
     "discovery-directory-changed", "discovery-directory-unavailable", "discovery-directory-limit",
     "discovery-skill-limit", "discovery-path-mismatch",
+    "sensitive-content", "ambiguous-source", "session-active", "install-conflict",
+    "update-unconfirmed", "local-edits", "rollback-held", "uninstalled",
 }
+
+
+def _timing(ctx):
+    timeout = ctx.get_config("timeout_secs", 25)
+    interval = ctx.get_config("interval_minutes", 60)
+    if (type(timeout) is not int or not 1 <= timeout <= 300
+            or type(interval) is not int or not 60 <= interval <= 1440):
+        raise ValueError("Choose a timeout of 1 to 300 seconds and an idle interval of 60 to 1440 minutes.")
+    return timeout, interval
 
 
 def _settings(ctx):
@@ -37,23 +48,35 @@ def _settings(ctx):
         if request["skills"] is None:
             request["skills"] = {}
     default = [sys.executable, str(Path(__file__).with_name("sync.py"))]
+    mode = ctx.get_config("profile_sync")
+    if mode is not None:
+        if not isinstance(mode, dict) or request["skills"] or discovery is not None:
+            raise ValueError("Profile sync uses a separate policy from named or discovery sync.")
+        request.update(skills={}, profile_sync=mode)
+        default = [request["executable"], "auto-sync"]
     command = ctx.get_config("reconcile_command", default)
     if (not isinstance(command, list) or not 1 <= len(command) <= 2 or
             not isinstance(command[0], str) or not command[0].startswith("/") or
             any(not isinstance(part, str) or "\x00" in part for part in command) or
             (len(command) == 2 and not (command[1].startswith("/") or command[1] == "auto-sync"))):
         raise ValueError("invalid Skillstore reconciliation command")
+    if mode is not None:
+        program = Path(command[0])
+        if (command != default or ".." in program.parts or program.is_relative_to(profile / "skills")
+                or program.is_relative_to(profile / "skillstore-sync")):
+            raise ValueError("Profile sync requires the installed Skillstore executable.")
     return command, request
 
 
 def _reconcile(ctx, *, prepare=False):
     command, request = _settings(ctx)
+    timeout, _ = _timing(ctx)
     if prepare:
         request["prepare"] = True
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR")
            if key in os.environ}
     result = subprocess.run(command, input=json.dumps(request), text=True, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2 if prepare else 25, check=False)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2 if prepare else timeout, check=False)
     if result.returncode:
         raise ValueError("Skillstore sync could not read its configuration, credential, or journal.")
     receipt = json.loads(result.stdout)
@@ -66,6 +89,14 @@ def _reconcile(ctx, *, prepare=False):
         _LOG.warning("Skillstore discovery: %s.", discovery["status"])
     if prepare:
         return isinstance(discovery, dict) and discovery.get("status") == "ready"
+    if "profile_sync" in request:
+        summary = receipt.get("summary")
+        if not isinstance(summary, dict) or type(summary.get("blocked")) is not int:
+            raise ValueError("Skillstore sync returned an invalid receipt.")
+        if receipt.get("reported") is not True:
+            _LOG.warning("Skillstore could not confirm sync status. Check registry connectivity.")
+        if summary["blocked"]:
+            _LOG.warning("Skillstore sync needs attention. Check Agent skills and the configured group memberships.")
     for name, outcome in receipt["skills"].items():
         if isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,64}", name) and isinstance(outcome, dict):
             status = outcome.get("status")
@@ -76,11 +107,16 @@ def _reconcile(ctx, *, prepare=False):
                     _LOG.warning("Skillstore sync for %s: upgrade the registry and sync helper to resume automatic review.", name)
                 else:
                     _LOG.warning("Skillstore sync for %s: %s.", name, status)
-    return "Checked enrolled skills for private Skillstore revisions."
+    return "Checked the Skillstore agent profile." if "profile_sync" in request else "Checked enrolled skills for private Skillstore revisions."
 
 
 def register(ctx):
     if ctx.get_config("auto_sync", False) is not True:
+        return
+    try:
+        _, interval = _timing(ctx)
+    except ValueError as error:
+        _LOG.warning("Skillstore sync disabled. %s", error)
         return
     active = Lock()
     prepared = False
@@ -130,6 +166,10 @@ def register(ctx):
     ctx.register_hook("on_session_start", observe)
     idle_task = getattr(ctx, "register_idle_task", None)
     if callable(idle_task):
-        idle_task("reconcile", observe, interval_hours=1, min_idle_hours=5 / 60, first_run="immediate")
+        idle_task("reconcile", observe, interval_hours=interval / 60, min_idle_hours=5 / 60, first_run="immediate")
     else:
         _LOG.warning("Skillstore idle reconciliation requires Hermes plugin idle-task support.")
+    # Only the explicit profile policy opts into an initial inventory on
+    # registration. Existing named and discovery registrations stay inert.
+    if ctx.get_config("profile_sync") is not None:
+        observe()

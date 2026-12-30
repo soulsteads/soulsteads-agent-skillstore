@@ -65,7 +65,7 @@ pub enum TrackedWriteError {
     ReviewVersionConflict,
     UnsafeStorage,
     NeedsRecovery,
-    Validation(Report),
+    Validation(Box<Report>),
     Package(String),
     Random,
     Read(TrackedReadError),
@@ -350,7 +350,7 @@ pub fn save(root: impl AsRef<Path>, req: SaveRequest<'_>) -> Result<Revision, Tr
         .map_err(|error| TrackedWriteError::Package(error.to_string()))?;
     let report = validation::validate(order.iter().map(|path| (path.as_str(), &files[path])), None);
     if !report.ok {
-        return Err(TrackedWriteError::Validation(report));
+        return Err(TrackedWriteError::Validation(Box::new(report)));
     }
     let name = report.name.ok_or(TrackedWriteError::Usage(
         "validated package is missing its skill name",
@@ -417,7 +417,7 @@ pub fn save(root: impl AsRef<Path>, req: SaveRequest<'_>) -> Result<Revision, Tr
     })
 }
 
-fn new_ticket() -> Result<String, TrackedWriteError> {
+pub(crate) fn new_ticket() -> Result<String, TrackedWriteError> {
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|_| TrackedWriteError::Random)?;
     const HEX: &[u8] = b"0123456789abcdef";
@@ -443,6 +443,20 @@ pub(crate) fn submit_for(
     req: SubmitRequest<'_>,
     agents: Option<Audience>,
 ) -> Result<Submission, TrackedWriteError> {
+    let mut db = open_writer(root.as_ref())?;
+    let tx = transaction(&mut db)?;
+    let ticket = submit_in_transaction(&tx, req, agents)?;
+    tx.commit()?;
+    Ok(ticket)
+}
+
+/// Group membership, the private head and the resulting restricted ticket
+/// must all refer to the same locked snapshot.
+pub(crate) fn submit_in_transaction(
+    tx: &Transaction<'_>,
+    req: SubmitRequest<'_>,
+    agents: Option<Audience>,
+) -> Result<Submission, TrackedWriteError> {
     let owner = owner_id(req.owner)?;
     let actor = owner_id(req.actor)?;
     let name = skill_name(req.name)?;
@@ -463,12 +477,10 @@ pub(crate) fn submit_for(
         Err(VersionError::Syntax) => return Err(TrackedWriteError::Usage(invalid_version)),
         Err(error) => return Err(TrackedWriteError::Version(error)),
     }
-    let mut db = open_writer(root.as_ref())?;
-    let tx = transaction(&mut db)?;
     let encoded = agents.as_ref().map(Audience::encoded);
     let existing = {
         let (source, scope) = if encoded.is_some() {
-            if !selected_exists(&tx)? {
+            if !selected_exists(tx)? {
                 tx.execute_batch(SCHEMA_SELECTED)?;
             }
             ("selected_submissions", "agents=?5")
@@ -483,12 +495,11 @@ pub(crate) fn submit_for(
         rows.next()?.map(read_submission).transpose()?
     };
     if let Some(ticket) = existing {
-        tx.commit()?;
         return Ok(ticket);
     }
     // Verify original BLOB and digest using the same immutable revision read
     // as extraction. The digest remains pinned under this transaction.
-    bundle(&tx, owner, name, revision, None)?;
+    bundle(tx, owner, name, revision, None)?;
     let digest: String = tx.query_row(
         r#"SELECT "digest" FROM "revisions" WHERE "owner"=?1 AND "name"=?2 AND "revision"=?3"#,
         params![owner, name, revision],
@@ -534,7 +545,6 @@ pub(crate) fn submit_for(
         )?;
         id
     };
-    tx.commit()?;
     Ok(Submission {
         agents,
         id,

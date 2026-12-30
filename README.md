@@ -28,6 +28,18 @@ In this demo registry, open `demo-skill` and compare a pending release with the 
 
 The browser catalog is included in the stable release.
 
+### Manage several agents
+
+Both Python and Rust builds from this checkout share the same dashboard
+and sync plugins. Sign in with a [tracked operator token](docs/usage.md#provision-the-intended-operator)
+and open **Agent skills → Set up an agent**. Choose which skills to back up
+privately and which managed installs to update. Connect a Hermes profile,
+several OpenClaw workspaces or Soulsteads Agent Harness. Preview local
+backups offline before turning them on. In **Sync groups**, share selected
+revisions after human review and see which recipients confirmed installation.
+
+[Set up multi-agent sync](docs/automatic-skill-sync.md) · [Inspect sync reports](docs/usage.md#browse-the-registry-in-a-browser)
+
 ## What is a skill?
 
 Skills can include supporting files and examples as well as instructions. The catalog lets you inspect those files and instructions before choosing a version.
@@ -62,6 +74,7 @@ a skill in your browser before installing it into an agent.
 - [Set up a shared registry](docs/usage.md#shared-registries)
 - [Browse skills in a browser](docs/usage.md#browse-the-registry-in-a-browser)
 - [Back up skills privately](docs/usage.md#tracking-only-mode)
+- [Manage agent backups and updates](docs/automatic-skill-sync.md)
 - [Connect a harness](docs/quickstart.md#use-with-a-harness)
 
 [Architecture](docs/ARCHITECTURE.md) · [Support and release checks](docs/support.md)

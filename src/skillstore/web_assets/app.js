@@ -77,6 +77,9 @@ class RegistryRejection extends Error {
   }
 }
 
+function quantity(value, singular, plural = singular + 's') {
+  return `${value} ${value === 1 ? singular : plural}`;
+}
 function el(tag, text, cls) {
   const n = document.createElement(tag);
   if (text != null) n.textContent = text;
@@ -266,7 +269,9 @@ function reset() {
   session?.controller.abort();
   session = undefined;
   revision++; detail++;
-  $('view').before($('status'));
+  $('connect-feedback').append($('status'));
+  $('access-label').textContent = '';
+  $('display').close();
   $('view').replaceChildren();
   $('detail').close();
   $('detail-content').replaceChildren();
@@ -284,6 +289,7 @@ async function connect({token, selector}) {
     || $('connect-panel').contains(document.activeElement);
   const active = { token, selector, opening: Boolean(token), controller: new AbortController(), catalogFilters: { query: '', include_unreviewed: false },
     proposalFilters: { query: '', openOnly: true },
+    pins: new Set(), browse: {},
     uncertainUploads: new Map(), reconciledUploads: new Map(), updateUploadForm: {} };
   session = active;
   $('token').value = '';
@@ -313,11 +319,14 @@ async function connect({token, selector}) {
     document.querySelector('[data-section="administration"]').hidden = !active.tracked.review;
     document.querySelector('[data-section="tracked"]').hidden = !active.tracked.own && !active.tracked.operate;
     document.querySelector('[data-section="tracked-review"]').hidden = !active.tracked.review;
+    document.querySelector('[data-section="groups"]').hidden = !active.tracked.operate;
+    $('access-label').textContent = accessLabel(active) + ' session';
     const moveFocus = focusInConnect();
     $('connect-panel').hidden = true;
     $('tabs').hidden = $('disconnect').hidden = false;
-    if (moveFocus) (compactSections.matches ? sectionsToggle : tabs.find(tab => tab.dataset.section === 'catalog')).focus();
-    await navigate('catalog');
+    const start = tabs.find(tab => !tab.hidden && tab.dataset.section === displayOptions.start) || tabs[0];
+    if (moveFocus) (compactSections.matches ? sectionsToggle : start).focus();
+    await navigate(start.dataset.section);
   } catch (error) {
     if (session === active) {
       const moveFocus = focusInConnect();
@@ -391,19 +400,22 @@ for (const tab of tabs) tab.addEventListener('click', () => {
 
 async function navigate(next, {focusProposal} = {}) {
   section = next;
+  session.applyDisplay = undefined;
   const active = session, version = ++revision;
   const current = () => session === active && version === revision;
   const view = $('view'), status = $('status');
   const titles = { catalog: 'Global skill catalog', administration: 'Catalog release review',
     proposals: 'Proposal queue', activity: 'Activity', registry: 'Registry', tracked: 'Agent skills',
-    'tracked-review': 'Agent revision review' };
+    groups: 'Sync groups', 'tracked-review': 'Agent revision review' };
   const descriptions = {
     catalog: 'Find reviewed skills and discover releases available to your agents.',
     administration: 'Review catalog releases and inspect registry operations.',
     proposals: 'Follow submitted improvements and review pending proposals.',
     activity: 'Inspect the recent recorded activity in this registry.',
     registry: 'View registry information and run an integrity check.',
-    tracked: 'Manage the skills tracked for your agent or authorized agent home.',
+    tracked: active.tracked.operate ? 'Manage private libraries and check the last sync report from each agent.'
+      : 'Back up your skills, restore revisions and submit selected changes for review.',
+    groups: 'Deliver reviewed skills from a publisher to selected agents.',
     'tracked-review': 'Review agent skill revisions within your granted scope.',
   };
   $('current-section').textContent = next === 'catalog' ? 'Global catalog' : titles[next];
@@ -421,106 +433,25 @@ async function navigate(next, {focusProposal} = {}) {
     await reviewerAdministration(view, status, active, current);
   } else if (next === 'tracked') {
     await trackedLibrary(view, status, active, current);
+  } else if (next === 'groups' && active.tracked.operate) {
+    await syncGroups(view, status, active, current);
   } else if (next === 'tracked-review') {
     await trackedReview(view, status, active, current);
   } else if (next === 'catalog' || next === 'proposals') {
     const catalog = next === 'catalog';
     if (catalog) releaseUpload(view, active, current, status, () => revision);
-    const form = el('form', null, 'toolbar panel'), grid = el('div', null, 'grid');
-    const query = field(form, catalog ? 'Name or description' : 'Skill name', 'search');
-    const filter = field(form, catalog ? 'Include unreviewed' : 'Open only', 'checkbox');
-    query.value = catalog ? active.catalogFilters.query : active.proposalFilters.query;
-    filter.checked = catalog ? active.catalogFilters.include_unreviewed : active.proposalFilters.openOnly;
-    const submit = el('button', 'Apply filters');
-    form.append(submit); view.append(form, grid);
-    const load = async () => {
-      const fromSubmit = document.activeElement === submit;
-      submit.disabled = true;
-      status.textContent = 'Loading…'; grid.replaceChildren();
-      try {
-        const q = query.value.trim();
-        const openOnly = filter.checked;
-        if (catalog) active.catalogFilters = { query: q, include_unreviewed: filter.checked };
-        else active.proposalFilters = { query: q, openOnly };
-        const items = catalog ? await rpc(active, 'list_skills', active.catalogFilters) :
-          await rpc(active, 'list_proposals', { ...(q && { skill: q }), ...(openOnly && { status: 'open' }) });
-        if (!current()) return;
-        status.textContent = `${items.length} ${catalog ? 'skills' : 'proposals'} found.`;
-        if (catalog && !items.length) {
-          const empty = el('div', null, 'panel card');
-          const isFiltered = Boolean(q) || filter.checked;
-          if (isFiltered) {
-            empty.append(el('h3', 'No matching skills'),
-              el('p', 'Try a different search, or clear the filters to return to the default catalog.'),
-              button('Clear filters', () => {
-                query.value = '';
-                filter.checked = false;
-                query.focus();
-                form.requestSubmit(submit);
-              }, 'primary'));
-          } else {
-            empty.append(el('h3', 'No reviewed skills yet'),
-              el('p', 'Submit a skill package, have a reviewer approve the catalog release, then install the reviewed version into an agent home.'));
-          }
-          grid.append(empty);
-        }
-        if (!catalog && !items.length) {
-          const empty = el('div', null, 'panel card');
-          const isFiltered = Boolean(q) || !openOnly;
-          if (isFiltered) {
-            empty.append(el('h3', 'No matching proposals'),
-              el('p', 'Clear filters to see the default open queue.'),
-              button('Clear filters', () => {
-                query.value = '';
-                filter.checked = true;
-                query.focus();
-                form.requestSubmit(submit);
-              }, 'primary'));
-          } else {
-            empty.append(el('h3', 'No open proposals'), el('p', 'There are no proposals waiting for a decision.'));
-          }
-          grid.append(empty);
-        }
-        for (const item of items) {
-          const card = el('article', null, 'panel card');
-          card.append(el('h3', catalog ? item.name : item.skill || item.id),
-            el('p', catalog ? item.description : `${item.status} · ${item.id}`));
-          if (catalog && item.latest_reviewed) card.append(el('small', `Reviewed: ${item.latest_reviewed}`, 'reviewed-version'));
-          const control = button(catalog ? 'View skill' : active.tracked.review ? 'Review proposal' : 'View proposal', () => openDetail(catalog, item));
-          if (!catalog) control.dataset.proposalId = item.id;
-          card.append(control);
-          grid.append(card);
-        }
-      } catch (error) { if (current()) status.textContent = error.message; }
-      finally {
-        if (current()) {
-          submit.disabled = false;
-          if (fromSubmit && document.activeElement === document.body) submit.focus();
-        }
-      }
-    };
-    form.addEventListener('submit', (e) => { e.preventDefault(); if (!submit.disabled) load(); });
-    await load();
-    if (!catalog && current() && focusProposal && document.activeElement === document.body) {
-      const result = [...grid.querySelectorAll('[data-proposal-id]')]
-        .find(control => control.dataset.proposalId === focusProposal);
-      const heading = view.querySelector('h2');
-      heading.tabIndex = -1;
-      (result ?? heading).focus();
-    }
+    await browseLibrary(view, status, active, current, catalog, focusProposal);
   } else if (next === 'activity') {
-    try {
-      const data = await rpc(active, 'audit', { limit: 50 });
-      if (current()) renderActivity(view, data, status);
-    } catch (error) { if (current()) status.textContent = error.message; }
+    await activitySearch(view, status, active, current);
   } else {
     renderRegistryInfo(view, active.info);
-    view.append(el('p', 'Use the Skillstore CLI on the registry host to manage access tokens and reviewer policy.'));
+    view.append(registryAccess(active));
     const output = el('div');
     view.append(button('Verify registry', async (e) => {
       const control = e.currentTarget;
       control.disabled = true;
-      try { const result = await rpc(active, 'verify'); if (current()) output.replaceChildren(pre(result)); }
+      output.replaceChildren(el('p', 'Checking stored packages and the audit chain…'));
+      try { const result = await rpc(active, 'verify'); if (current()) output.replaceChildren(integritySummary(result)); }
       catch (error) { if (current()) output.replaceChildren(el('p', error.message)); }
       finally { control.disabled = false; }
     }), output);
@@ -536,7 +467,7 @@ function rawRecord(title, data) {
 }
 function renderActivity(view, data, status) {
   if (!Array.isArray(data)) { view.append(pre(data)); return; }
-  status.textContent = `${data.length} recent events (newest first).`;
+  status.textContent = `${quantity(data.length, 'recent event')} (newest first).`;
   if (!data.length) {
     const empty = el('div', null, 'panel card');
     empty.append(el('h3', 'No recorded activity'), el('p', 'Registry events appear here when skills and reviews are recorded.'));
@@ -557,6 +488,7 @@ function renderActivity(view, data, status) {
     row.append(el('h3', actionLabel), el('p', String(event?.subject ?? 'No subject')),
       el('div', `#${event?.seq ?? '—'} · ${event?.at ?? 'Time unavailable'} · ${event?.actor ?? 'Unknown actor'}`, 'activity-meta'),
       rawRecord('View exact event record', event));
+    row.dataset.action = action;
     feed.append(row);
   }
   view.append(feed, rawRecord('View exact recent event response', data));
@@ -659,8 +591,8 @@ async function reviewerAdministration(view, status, active, current) {
       const result = await rpc(active, 'verify');
       if (!current()) return;
       integrityStatus.textContent = result.ok
-        ? `Integrity verified: ${result.checked} stored records and ${result.audit_entries} audit entries.`
-        : `Integrity check found ${result.problems.length} problem${result.problems.length === 1 ? '' : 's'}.`;
+        ? `Integrity verified: ${quantity(result.checked, 'stored record')} and ${quantity(result.audit_entries, 'audit entry', 'audit entries')}.`
+        : `Integrity check found ${quantity(result.problems.length, 'problem')}.`;
       integrityResult.replaceChildren(pre(result));
     } catch (error) {
       if (current()) integrityStatus.textContent = error.message;
@@ -696,7 +628,7 @@ async function reviewerAdministration(view, status, active, current) {
         limit, ...(auditSubject.value.trim() && { subject: auditSubject.value.trim() }),
       });
       if (!current()) return;
-      auditStatus.textContent = `${entries.length} audit ${entries.length === 1 ? 'entry' : 'entries'} (limit ${limit}).`;
+      auditStatus.textContent = `${quantity(entries.length, 'audit entry', 'audit entries')} (limit ${limit}).`;
       auditResult.replaceChildren(pre(entries));
     } catch (error) {
       if (current()) auditStatus.textContent = error.message;
@@ -716,7 +648,7 @@ async function reviewerAdministration(view, status, active, current) {
   const summary = el('section', null, 'review-summary');
   summary.setAttribute('aria-label', 'Pending review summary');
   const queue = el('div', null, 'review-queues');
-  view.append(introduction, operations, form, summary, queue);
+  view.append(form, summary, queue, introduction, operations);
   let source = { releases: [], proposals: [], submissions: [] };
   let loaded = false;
   let submissionCursor;
@@ -891,7 +823,7 @@ function audienceLabel(item) {
 
 function profileActivity(view, active, current, scope, profile) {
   view.replaceChildren(el('h3', `Agent profile · ${profile.owner}`),
-    el('p', `${profile.skills} private skills · ${profile.revisions} saved revisions`));
+    el('p', `${quantity(profile.skills, 'private skill')} · ${quantity(profile.revisions, 'saved revision')}`));
   let refreshPromotions;
   for (const assigned of [true, false]) {
     const details = el('details'), list = el('div'), status = el('p');
@@ -917,8 +849,10 @@ function profileActivity(view, active, current, scope, profile) {
               button('Download approved package', () => downloadBundle(active, visible, 'tracked_assigned_package',
                 { ...scope, id: item.id }, `${item.name}-${item.version}.tar.gz`, status)));
           } else {
+            const withdrawn = item.status === 'rejected' && !item.reviewer && item.agents;
             card.append(el('p', audienceLabel(item)),
-              el('p', `Revision ${item.revision} · ${item.status} · ${item.decided_at || item.submitted_at}`));
+              el('p', `Revision ${item.revision} · ${withdrawn ? 'withdrawn' : item.status} · ${item.decided_at || item.submitted_at}`));
+            if (item.note) card.append(el('p', item.note, 'hint'));
           }
           return card;
         },
@@ -932,49 +866,15 @@ function profileActivity(view, active, current, scope, profile) {
 
 async function trackedLibrary(view, status, active, current) {
   let owner = active.owner, generation = 0;
-  if (active.tracked.operate) {
-    const select = el('form', null, 'toolbar panel');
-    const target = field(select, 'Agent ID', 'text', true);
-    target.maxLength = 128;
-    target.value = owner || '';
-    view.append(select);
-    select.append(el('button', 'Open agent library'));
-    select.addEventListener('submit', e => {
-      e.preventDefault();
-      if (active.writing) return;
-      active.owner = target.value.trim();
-      navigate('tracked');
-    });
-    const options = el('datalist'); options.id = 'tracked-agent-ids';
-    let nextOwner = null;
-    const appendOwners = async (after = null) => {
-      const owners = await rpc(active, 'tracked_owners', after ? { after_owner: after } : {});
-      if (!current()) return;
-      for (const id of owners) { const o = el('option'); o.value = id; options.append(o); }
-      nextOwner = owners.at(-1) || nextOwner;
-      if (owners.length < TRACKED_PAGE_SIZE) moreOwners.remove();
-      else status.textContent = 'More agent libraries may be available; load the next page or enter an exact ID.';
-    };
-    const moreOwners = button('Load more agent IDs', async () => {
-      if (!current() || moreOwners.disabled || !nextOwner) return;
-      moreOwners.disabled = true;
-      try { await appendOwners(nextOwner); }
-      catch (error) { if (current()) status.textContent = error.message; }
-      finally { moreOwners.disabled = false; }
-    });
-    target.setAttribute('list', options.id);
-    select.append(options, moreOwners);
-    try { await appendOwners(); }
-    catch (error) { if (current()) status.textContent = error.message; }
-    if (!owner || !current()) return;
-  }
+  const row = active.tracked.operate ? await agentDirectory(view, status, active, current) : null;
+  if (!current() || (active.tracked.operate && !owner)) return;
   const scope = owner ? { owner } : {};
-  const editor = el('form', null, 'panel action');
+  const editor = el('form', null, 'panel action backup-editor');
   const archive = field(editor, 'Skill package (.tar.gz)', 'file', true);
   archive.accept = '.tar.gz,.tgz';
   const expected = field(editor, 'Current revision (0 for a new skill)', 'number', true);
   expected.min = '0'; expected.value = '0';
-  const save = el('button', 'Save private revision');
+  const save = el('button', 'Save private revision', 'primary');
   let list = el('div', null, 'grid');
   const setEditorBusy = busy => {
     archive.disabled = expected.disabled = save.disabled = busy;
@@ -986,18 +886,38 @@ async function trackedLibrary(view, status, active, current) {
   captureHelp.href = 'https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/automatic-skill-sync.md';
   capture.append(
     el('summary', 'Check automatic capture or backups'),
-    el('p', 'Check the sync plugin in the selected Hermes or OpenClaw profile when a local edit is missing here. Automatic review follows that profile’s version policy.'),
+    el('p', 'Check the selected Hermes, OpenClaw or Harness profile if a local edit is missing. Only listed sync groups can request automatic review.'),
     el('p', 'Check Hermes archives on the agent host under the separate Skillstore backup plugin.'),
     captureHelp,
   );
-  const profileView = el('section', null, 'panel');
+  const profileView = el('section', null, 'panel profile-summary');
   profileView.hidden = true;
-  view.append(profileView, el('p', 'These revisions are saved in the private registry library. You can submit a specific revision for independent review.'), capture, editor, recovery, list);
+  const filters = el('div', null, 'result-tools directory-filters');
+  const query = field(filters, 'Filter private skills', 'search');
+  query.placeholder = 'Skill name or description';
+  const order = field(filters, 'Sort skills', 'select', false, [['name', 'Name A–Z'], ['recent', 'Last saved'], ['count', 'Most revisions']], 'name');
+  const noMatch = el('p', 'No loaded private skills match this filter.', 'queue-empty');
+  noMatch.hidden = true;
+  function filterSkills() {
+    const cards = [...list.querySelectorAll(':scope > .private-card')];
+    for (const card of cards) card.hidden = !matchesTerms(card.dataset.search, query.value);
+    noMatch.hidden = !cards.length || cards.some(card => !card.hidden);
+    cards.sort((a, b) => {
+      if (order.value === 'recent') return b.dataset.saved.localeCompare(a.dataset.saved);
+      if (order.value === 'count') return Number(b.dataset.revision) - Number(a.dataset.revision);
+      return a.dataset.name.localeCompare(b.dataset.name);
+    });
+    cards.forEach((card, index) => {
+      if (list.children[index] !== card) list.insertBefore(card, list.children[index]);
+    });
+  }
+  filters.addEventListener('input', filterSkills);
+  view.append(profileView, recovery, filters, noMatch, list, el('h3', 'Save a private revision', 'editor-title'), editor, capture);
   editor.append(save);
   const load = async () => {
     const version = ++generation;
     const owns = () => current() && version === generation;
-    const staging = el('div', null, 'grid');
+    const staging = el('div', null, 'grid private-list');
     let profile;
     try {
       profile = await rpc(active, 'tracked_profile', scope);
@@ -1009,15 +929,39 @@ async function trackedLibrary(view, status, active, current) {
       }
     }
     if (!owns()) return false;
-    let refreshPromotions;
+    let refreshPromotions, report = row;
     if (profile) {
       refreshPromotions = profileActivity(profileView, active, owns, scope, profile);
+      const tools = el('div', null, 'actions');
+      const lastPass = el('div');
+      const refresh = button('Refresh sync report', async () => {
+        refresh.disabled = true;
+        try {
+          const result = await rpc(active, 'tracked_sync_status', scope);
+          if (!owns()) return;
+          report = {...row, ...result};
+          lastPass.replaceChildren(agentReport(report));
+        } catch (error) {
+          if (owns()) lastPass.replaceChildren(el('p', 'Sync report unavailable. ' + error.message, 'hint'));
+        } finally { refresh.disabled = false; }
+      });
+      tools.append(button('Set up sync', () => syncSetup(active, profile.owner, report?.summary), 'primary'));
+      tools.append(button('Upload revision', () => archive.focus()));
+      if (active.tracked.operate) tools.append(button('Manage groups', () => focusSection('groups')));
+      profileView.prepend(tools);
+      refresh.className = 'text-action';
+      profileView.append(lastPass, refresh);
       profileView.hidden = false;
+      if (row) lastPass.append(agentReport(row));
+      else refresh.click();
     }
     const ok = await trackedPages({ active, current: owns, target: staging, status, method: 'tracked_list', params: scope,
       cursor: item => ({ after_name: item.name }), label: 'Load more skills', empty: 'No tracked skills yet.',
+      onPage: () => queueMicrotask(() => { if (owns() && list === staging) filterSkills(); }),
       render: item => {
-        const card = el('article', null, 'panel card'), history = el('div');
+        const card = el('article', null, 'panel card private-card'), history = el('div', null, 'revision-list');
+        Object.assign(card.dataset, {name: item.name, search: item.name + ' ' + item.description,
+          saved: item.saved_at || '', revision: item.revision});
         const headLabel = el('p', `Revision ${item.revision}`);
         let historyVersion = 0;
         const showHistory = button('Show revisions', async () => {
@@ -1044,7 +988,7 @@ async function trackedLibrary(view, status, active, current) {
                 if (profile) trackedSubmit(row, active, visible, spec, r, refreshPromotions, true);
                 if (!resumedNote && head && r.revision < head.revision - 1 && r.digest === head.digest) {
                   resumedNote = true;
-                  row.append(restoreGuidance(active, visible, status, scope, r, head));
+                  row.append(restoreGuidance(active, visible, status, scope, r, head, report?.summary));
                 }
                 if (r.revision < item.revision) {
                   const expectedHead = item.revision;
@@ -1085,7 +1029,7 @@ async function trackedLibrary(view, status, active, current) {
                               recovery.replaceChildren(el('p', 'The library head has changed. Open Show revisions to check its current state.'));
                               return;
                             }
-                            const guide = restoreGuidance(active, currentRecovery, status, scope, r, result, true);
+                            const guide = restoreGuidance(active, currentRecovery, status, scope, r, result, report?.summary, true);
                             recovery.replaceChildren(guide);
                             if (document.activeElement === document.body) guide.querySelector('summary').focus();
                           } catch {
@@ -1115,12 +1059,14 @@ async function trackedLibrary(view, status, active, current) {
             expected.value = item.revision; archive.focus();
           }),
           showHistory, history);
+        if (item.saved_at) card.insertBefore(localTime(item.saved_at), headLabel);
         return card;
       },
     });
     if (ok && owns()) {
       list.replaceWith(staging);
       list = staging;
+      filterSkills();
       if (save.disabled) setEditorBusy(true);
     }
     return ok;
@@ -1298,7 +1244,7 @@ function trackedSubmit(row, active, current, spec, saved, refreshPromotions, sel
   });
 }
 
-function restoreGuidance(active, current, status, scope, source, head, open = false) {
+function restoreGuidance(active, current, status, scope, source, head, summary, open = false) {
   const details = el('details', null, 'restore-guidance');
   const title = el('summary', `Resume local sync for ${head.name}`);
   const block = el('div');
@@ -1330,6 +1276,7 @@ function restoreGuidance(active, current, status, scope, source, head, open = fa
     button('Download restored revision', () => downloadBundle(active, current, 'tracked_package',
       { ...scope, name: head.name, revision: head.revision }, `${head.name}-r${head.revision}.tar.gz`, status), 'secondary'),
     el('p', 'Verify and stage the archive in that profile’s enrolled skill directory. Add these fields to the local helper request with the profile’s existing settings. Keep the request file private.'),
+    button('Build profile resume request', () => syncSetup(active, head.owner, summary, null, selection), 'secondary'),
     fieldset, copy, copied,
     pre('soulsteads-skillstore auto-sync < ./resume-request.json'),
     el('p', 'With the portable helper, run the profile’s configured Python command with the same request file on stdin. Resume checks the exact local tree and registry head. It can resume a single restore after the last synced revision, with no unresolved saves or reviews.'),
@@ -1854,7 +1801,7 @@ async function openDetail(catalog, item, targetVersion = null) {
   view.replaceChildren(); status.textContent = 'Loading…';
   if (!dialog.open) dialog.showModal();
   const inspect = async (method, params, output, latest = () => true) => {
-    try { const data = await rpc(active, method, params); if (current() && latest()) output.replaceChildren(pre(data?.diff ?? data)); }
+    try { const data = await rpc(active, method, params); if (current() && latest()) showInspection(output, method, data); }
     catch (error) { if (current() && latest()) output.replaceChildren(el('p', error.message)); }
   };
   const refreshDetail = async (message, options) => {
@@ -1885,7 +1832,10 @@ async function openDetail(catalog, item, targetVersion = null) {
       const p = await rpc(active, 'proposal', { proposal_id: id });
       if (!current()) return;
       const output = el('div');
-      view.append(pre(p), button('Show proposed changes', () => inspect('proposal_diff', { proposal_id: id }, output)), output);
+      view.append(pill(p.status, p.status === 'open' ? 'warning' : 'neutral'), el('h3', p.skill), el('p', p.rationale),
+        metadata([['Base release', p.base_version], ['Submitted by', p.submitted_by.actor], ['Submitted', p.submitted_at],
+          ['Package digest', p.digest]]), rawRecord('View proposal record', p),
+        button('Show proposed changes', () => inspect('proposal_diff', { proposal_id: id }, output)), output);
       if (p.status === 'open' && !active.tracked.review) {
         view.append(el('p', 'Read-only: only reviewers can decide this proposal.'));
       }
@@ -1898,7 +1848,13 @@ async function openDetail(catalog, item, targetVersion = null) {
     } else {
       const skill = await rpc(active, 'skill_info', { name });
       if (!current()) return;
-      view.append(el('p', skill.description), el('h3', 'Releases'));
+      view.append(el('p', skill.description));
+      const chips = el('div', null, 'card-info');
+      chips.append(pill(skill.latest_reviewed ? 'Latest reviewed · ' + skill.latest_reviewed : 'No reviewed release',
+        skill.latest_reviewed ? 'success' : 'warning'), pill(skill.versions.length + (skill.versions.length === 1 ? ' release' : ' releases')));
+      if (skill.open_proposals?.length) chips.append(pill(skill.open_proposals.length + (skill.open_proposals.length === 1 ? ' open proposal' : ' open proposals'), 'warning'));
+      view.append(chips, el('h3', 'Releases'));
+      if (skill.versions.length > 1) view.append(versionComparison(skill, inspect));
       const bases = skill.versions.filter(release => ['reviewed', 'withdrawn'].includes(release.status));
       if (bases.length) {
         const reviewed = skill.latest_reviewed || bases[0].version;
@@ -1912,10 +1868,11 @@ async function openDetail(catalog, item, targetVersion = null) {
           }),
         });
       }
-      for (const release of skill.versions) {
+      for (const release of [...skill.versions].reverse()) {
         const { version, status } = release;
         const row = el('section', null, 'panel release'), output = el('div');
         const target = version === targetVersion;
+        row.dataset.status = status;
         if (targetVersion) row.dataset.reviewTarget = String(target);
         if (target) { row.classList.add('release-target'); row.tabIndex = -1; }
         let inspection = 0;
@@ -1923,7 +1880,10 @@ async function openDetail(catalog, item, targetVersion = null) {
           const selected = ++inspection;
           inspect(method, params, output, () => selected === inspection);
         };
-        row.append(el('h4', `${version} · ${status}`), button('Release details', () =>
+        row.append(el('h4', `${version} · ${status}`));
+        if (release.changelog) row.append(el('p', release.changelog));
+        if (release.submitted_by) row.append(el('p', 'Submitted by ' + release.submitted_by, 'hint'));
+        row.append(button('Release details', () =>
           inspectRow('release', { name, version })));
         row.append(button('Download release', () => downloadBundle(active, current, 'package', { name, version },
           `${name}-${version}.tar.gz`, $('detail-status'))));
@@ -1951,5 +1911,6 @@ async function openDetail(catalog, item, targetVersion = null) {
   } catch (error) { if (current()) status.textContent = error.message; }
 }
 $('detail').addEventListener('cancel', (e) => { if (session?.writing) e.preventDefault(); });
+initDisplay();
 reset();
 restoreBrowserSession();

@@ -47,7 +47,10 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --manifest-sha256 7571269365d0ef9c871dfe6c42c7b0d056bbd04477b678ff51ea62a9a10b747b
 # Only these exact repository-relative links; Cargo flattens them into regular
 # package files. The stable package contains the canonical assets directly.
-for entry in 'web_assets ../src/skillstore/web_assets' 'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do
+for entry in 'web_assets ../src/skillstore/web_assets' 'sync_sql ../src/skillstore/sync_sql' \
+  'host_plugins/hermes ../../plugins/skillstore-sync' \
+  'host_plugins/openclaw ../../integrations/openclaw/skillstore-sync' \
+  'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do
   read -r name target <<< "$entry"
   [[ -L "rust/$name" && "$(readlink "rust/$name")" == "$target" ]]
 done

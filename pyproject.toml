@@ -23,10 +23,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/skillstore"]
-exclude = ["/src/skillstore/web_assets"]
+exclude = ["/src/skillstore/web_assets", "/src/skillstore/sync_sql"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/skillstore/web_assets" = "skillstore/web_assets"
+"src/skillstore/sync_sql" = "skillstore/sync_sql"
 "skills" = "skillstore/bundled_skills"
 "plugins" = "skillstore/hermes_plugins"
 "integrations/openclaw" = "skillstore/openclaw_plugins"
@@ -36,6 +37,7 @@ exclude = ["/.github", "/rust", "/platform", "/.gitmodules"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "src/skillstore/web_assets" = "src/skillstore/web_assets"
+"src/skillstore/sync_sql" = "src/skillstore/sync_sql"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

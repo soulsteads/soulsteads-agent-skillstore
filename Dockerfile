@@ -3,6 +3,9 @@ WORKDIR /src
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/src/ src/
 COPY src/skillstore/web_assets/ web_assets/
+COPY src/skillstore/sync_sql/ sync_sql/
+COPY plugins/skillstore-sync/__init__.py plugins/skillstore-sync/plugin.yaml plugins/skillstore-sync/sync.py host_plugins/hermes/
+COPY integrations/openclaw/skillstore-sync/index.js integrations/openclaw/skillstore-sync/openclaw.plugin.json integrations/openclaw/skillstore-sync/package.json host_plugins/openclaw/
 RUN cargo build --release --locked --bin skillstore-rust
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

@@ -30,6 +30,24 @@ and inspect its write-ahead recovery separately. A registered target session
 blocks replacement until its real consumer has stopped and the registration is
 explicitly ended; it is a cooperating lock, not process discovery.
 
+## Multi-agent sync qualification
+
+Both source builds serve the same UI and accept the same local profile
+request. See [setup and recovery](automatic-skill-sync.md) and
+[the cross-runtime tests](../rust/README.md#check-both-reconciler-implementations).
+The tests use isolated profiles and loopback registries. Set
+`SKILLSTORE_TEST_HARNESS` and `SKILLSTORE_TEST_CLI` to absolute paths to
+current builds to run the generated Harness TOML through both executables.
+OpenClaw hook tests require Node.js.
+
+Keep `agent-library/` with the registry when testing a migration. Stop the
+old listener before switching. New builds share the optional group, review
+and last-report tables. Older services can lack these features. Keep the
+local `skillstore-sync` journal and installation receipts with the matching
+profile, and protect the separate token file. A report describes the last
+completed pass that reached the registry. For missing reports inspect the
+host and check the credential, owner, registry URL and journal binding.
+
 ## Native discovery
 
 These Linux checks use fresh profiles, reviewed synthetic skills, and no model

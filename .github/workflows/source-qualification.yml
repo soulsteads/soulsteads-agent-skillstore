@@ -134,6 +134,8 @@ jobs:
             tests/test_targets.py \
             tests/test_tracking.py \
             tests/test_agent_sync.py \
+            tests/test_profile_sync.py \
+            tests/test_sync_groups.py \
             tests/test_hermes_plugin.py \
             tests/test_hermes_automatic_backup.py \
             tests/test_skill_backup.py \
@@ -159,6 +161,7 @@ jobs:
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
             tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py \
+            tests/test_multi_agent_browser.py tests/test_desktop_session.py \
             tests/test_private_library_regressions.py tests/test_review_regressions.py
 
       - name: Qualify installed wheel and sdist on Linux
