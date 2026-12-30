@@ -32,7 +32,8 @@ from .errors import (
     ValidationFailed,
 )
 from .store import LocalStore, now, read_json, write_json
-from .agent_library import AgentLibrary, actor_id
+from .agent_library import actor_id
+from .sync_registry import SyncRegistry
 from .package import mkdir_durable
 
 MAX_BODY = 40 * 1024 * 1024
@@ -64,6 +65,20 @@ METHODS = {
 
 TRACKED_METHODS = {
     'tracked_access': (),
+    'tracked_agents': ('after_owner',),
+    'tracked_groups': (),
+    'tracked_group_status': ('id', 'expected_generation'),
+    'tracked_group_save': ('id', 'publisher', 'agents', 'skills', 'expected_generation'),
+    'tracked_group_delete': ('id', 'expected_generation'),
+    'tracked_sync_exchange': ('owner', 'groups', 'heads'),
+    'tracked_sync_report': ('owner', 'summary'),
+    'tracked_sync_status': ('owner',),
+    'tracked_profile': ('owner',),
+    'tracked_promotions': ('owner', 'after_id'),
+    'tracked_assigned': ('owner', 'after_id'),
+    'tracked_assigned_package': ('owner', 'id'),
+    'tracked_submit_selected': ('owner', 'name', 'revision', 'version', 'agents'),
+    'tracked_decide_selected': ('id', 'decision', 'agents', 'note'),
     'tracked_owners': ('after_owner',),
     'tracked_list': ('owner', 'after_name'),
     'tracked_history': ('owner', 'name', 'before_revision'),
@@ -144,7 +159,7 @@ def revoke_tokens(store_root: Path, actor: str) -> int:
 
 def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None):
     if method in TRACKED_METHODS:
-        library = AgentLibrary(store, actor)
+        library = SyncRegistry(store, actor)
         if set(params) - set(TRACKED_METHODS[method]):
             raise UsageError(f'unknown parameters for {method}')
         try:
@@ -180,6 +195,7 @@ def dispatch(store: LocalStore, method: str, params: dict, actor: dict | None):
 class Handler(BaseHTTPRequestHandler):
     server_version = f"skillstore/{__version__}"
     store: LocalStore
+    library_lock: Lock
     require_token_for_read = False
     web_ui = True
     quiet = False
@@ -356,13 +372,28 @@ class Handler(BaseHTTPRequestHandler):
         return method, params
 
     def _rpc(self, actor: dict | None, method: str, params: dict) -> None:
-        self._send(200, {"ok": True, "result": dispatch(self.store, method, params, actor)})
+        if method in TRACKED_METHODS:
+            # Serialize the filesystem checks together with the transaction.
+            # SQLite may remove a rollback journal while another request is
+            # checking its link count and ownership, before the latter has
+            # opened the database. Never relax those checks for concurrent use.
+            with self.library_lock:
+                result = dispatch(self.store, method, params, actor)
+        else:
+            result = dispatch(self.store, method, params, actor)
+        self._send(200, {"ok": True, "result": result})
+
+
+class RegistryHTTPServer(ThreadingHTTPServer):
+    # One OpenClaw gateway can connect 32 agents on startup. A small
+    # listen queue forces clients to wait for TCP retransmission.
+    request_queue_size = 64
 
 
 def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False, web_ui: bool = True):
     handler = type("BoundHandler", (Handler,), {"store": LocalStore(store_root), "require_token_for_read": require_token_for_read, "quiet": quiet,
-                                               "browser_sessions": {}, "browser_lock": Lock(), "web_ui": web_ui})
-    return ThreadingHTTPServer((host, port), handler)
+                                               "browser_sessions": {}, "browser_lock": Lock(), "library_lock": Lock(), "web_ui": web_ui})
+    return RegistryHTTPServer((host, port), handler)
 
 
 def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False, web_ui: bool = True) -> None:

@@ -77,6 +77,11 @@ def parser():
     p.add_argument("--actor", default=os.environ.get("SKILLSTORE_ACTOR"))
     p.add_argument("--kind", choices=["human", "agent", "service"], default="human")
     s = p.add_subparsers(dest="command", required=True)
+    q = s.add_parser("auto-sync", help="reconcile one agent profile from a JSON request on stdin")
+    q.add_argument("--preview", action="store_true", help="inspect local profile backup candidates offline without writing state")
+    q = s.add_parser("sync-plugin", help="export the matching sync plugin into a new directory")
+    q.add_argument("runtime", choices=("hermes", "openclaw"))
+    q.add_argument("directory", help="new absolute plugin directory under an existing owned parent")
     q = s.add_parser("init"); q.add_argument("path"); q.add_argument("--reviewer", action="append", required=True)
     q = s.add_parser("validate"); q.add_argument("path")
     q = s.add_parser("backup-hermes", help="write a private, local skills-only archive")
@@ -118,7 +123,9 @@ def parser():
     for command in ["install", "preview"]:
         q = target_parser(s, command)
         q.add_argument("name")
-        q.add_argument("--version")
+        release = q.add_mutually_exclusive_group()
+        release.add_argument("--version")
+        release.add_argument("--assigned", metavar="ID", help="approved release assigned to this agent")
         if command == "preview":
             q.add_argument("--no-recover", action="store_true", help="refuse pending installation recovery")
     q = target_parser(s, "rollback")
@@ -139,29 +146,42 @@ def parser():
     q=s.add_parser("token"); q.add_argument("name"); q.add_argument("--token-file", required=True)
     q.add_argument('--tracked-operator', action='store_true', help='allow this human token to manage agent libraries')
     tracked = s.add_parser('tracked', help='manage bearer-scoped agent skill revisions').add_subparsers(dest='tracked_command', required=True)
-    for command in ('owners', 'list', 'history', 'save', 'get', 'submit', 'reviews', 'review-get', 'decide'):
+    for command in ('owners', 'agents', 'profile', 'sync-status', 'groups', 'group-save', 'group-delete', 'group-status', 'assigned',
+                    'assigned-get', 'promotions', 'list', 'history', 'save', 'get', 'submit', 'reviews',
+                    'review-get', 'decide'):
         q = tracked.add_parser(command)
-        if command in ('list', 'history', 'save', 'get', 'submit'):
+        if command in ('list', 'history', 'save', 'get', 'submit', 'profile', 'sync-status', 'assigned', 'promotions', 'assigned-get'):
             q.add_argument('--owner', help='target agent ID (required for an operator token)')
+        if command in ('owners', 'agents'):
+            q.add_argument('--after-owner')
+        if command in ('group-save', 'group-delete', 'group-status'):
+            q.add_argument('id')
+            q.add_argument('--expected-generation', required=command != 'group-save',
+                           help='current group generation for edits and removal')
+        if command == 'group-save':
+            q.add_argument('--publisher', required=True)
+            q.add_argument('--skills', required=True, help='comma-separated skill names')
+        if command in ('group-save', 'submit', 'decide'):
+            q.add_argument('--agents', required=command == 'group-save', help='comma-separated recipient IDs')
         if command in ('history', 'get', 'submit'):
             q.add_argument('name')
         if command in ('get', 'submit'):
             q.add_argument('revision', type=int)
-        if command in ('get', 'review-get'):
+        if command in ('review-get', 'assigned-get', 'decide'):
+            q.add_argument('id')
+        if command in ('get', 'review-get', 'assigned-get'):
             q.add_argument('output', help='new output archive, never overwritten')
         if command == 'history':
             q.add_argument('--before-revision', type=int)
         if command == 'list':
             q.add_argument('--after-name', help='continue after the last skill name on the previous page')
-        if command == 'reviews':
+        if command in ('reviews', 'assigned', 'promotions'):
             q.add_argument('--after-id', help='continue after the last submission ID on the previous page')
         if command == 'save':
             q.add_argument('path', help='local skill directory to package and upload')
             q.add_argument('--expected-revision', type=int, required=True, help='current revision, or 0 for a new skill')
         if command == 'submit':
-            q.add_argument('version', help='proposed global release version')
-        if command in ('review-get', 'decide'):
-            q.add_argument('id')
+            q.add_argument('version', help='proposed release version')
         if command == 'decide':
             q.add_argument('decision', choices=('approve', 'reject'))
             q.add_argument('--note', default='')
@@ -172,7 +192,7 @@ def parser():
     q.add_argument("--port", type=int)
     q.add_argument("--web-settings", type=Path, metavar="FILE", help="versioned local listener settings")
     q.add_argument("--private-read", action="store_true")
-    q.add_argument("--no-web-ui", action="store_true", help="disable browser pages while retaining the API")
+    q.add_argument("--no-web-ui", action="store_true", help="disable browser pages and sessions while retaining the API")
     q = s.add_parser(
         "app", help="open the installed Linux desktop app",
         description="Open the installed Linux Skillstore desktop app. "
@@ -212,6 +232,9 @@ def parser():
 
 def execute(a):
     c=a.command
+    if c == "sync-plugin":
+        from .profile_sync import export_plugin
+        return export_plugin(a.runtime, a.directory)
     if c == "app":
         from .desktop import launch
         return launch(a.port, a.open_setup)
@@ -307,6 +330,14 @@ def execute(a):
     if c=="review": return store.review(a.name,a.version,a.decision,actor,a.note)
     if c=="withdraw": return store.withdraw(a.name,a.version,actor,a.reason)
     if c=="diff": return store.diff(a.name,a.old,a.new)
+    if c in ("install", "preview") and a.assigned is not None:
+        if not isinstance(store, RemoteStore) or not store.token:
+            raise UsageError("--assigned requires an authenticated registry URL")
+        receipt, files = target.assigned_package(store._call, store.location, a.name, a.assigned)
+        if c == "preview":
+            return target.preview_package(a.name, receipt, files, recover=not a.no_recover)
+        with target.lock():
+            return target._replace(a.name, files, receipt)
     if c=="install" and target is not None: return target.install(store,a.name,a.version)
     if c=="preview" and target is not None: return target.preview(store,a.name,a.version,recover=not a.no_recover)
     if c=="propose": return store.propose(pkg.pack(pkg.read_tree(a.path)),a.name,actor,a.rationale,a.base_version)
@@ -377,15 +408,22 @@ def execute_tracked(store, args):
     if not isinstance(store, RemoteStore) or not store.token:
         raise UsageError('tracked commands require an HTTP registry and a Skillstore bearer token')
     command = args.tracked_command
-    method = {'get': 'package', 'review-get': 'review_package'}.get(command, command)
+    method = {'get': 'package', 'review-get': 'review_package',
+              'assigned-get': 'assigned_package'}.get(command, command.replace('-', '_'))
     params = {key: getattr(args, key) for key in ('owner', 'name', 'revision', 'expected_revision',
                                                 'before_revision', 'after_name', 'after_id',
-                                                'version', 'id', 'decision', 'note')
+                                                'version', 'id', 'decision', 'note', 'after_owner',
+                                                'publisher', 'expected_generation')
               if hasattr(args, key)}
+    for key in ('agents', 'skills'):
+        if getattr(args, key, None) is not None:
+            params[key] = [item.strip() for item in getattr(args, key).split(',')]
+    if 'agents' in params and command in ('submit', 'decide'):
+        method += '_selected'
     if command == 'save':
         params['package_b64'] = base64.b64encode(pkg.pack(pkg.read_tree(args.path))).decode()
     result = store._call('tracked_' + method, **params)
-    if command not in ('get', 'review-get'):
+    if command not in ('get', 'review-get', 'assigned-get'):
         return result
     data = base64.b64decode(result['package_b64'], validate=True)
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -401,6 +439,9 @@ def main():
             from .bootstrap_hermes import main as bootstrap
             return bootstrap(argv)
         arguments = parser().parse_args()
+        if arguments.command == "auto-sync":
+            from .profile_sync import main as auto_sync
+            return auto_sync(preview=arguments.preview)
         if arguments.command == "tracked" and arguments.tracked_command == "bootstrap-hermes":
             from .bootstrap_hermes import main as bootstrap
             return bootstrap(argv)

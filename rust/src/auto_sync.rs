@@ -3,7 +3,10 @@
 //! exact content, an expected revision, and at most one global review version.
 
 mod discovery;
+mod plugin;
+mod profile;
 mod resume;
+pub use plugin::export_plugin;
 
 use crate::{
     managed_install, package, package_tree,
@@ -60,11 +63,16 @@ struct Config {
     owner: String,
     token_file: PathBuf,
     executable: PathBuf,
+    #[serde(default)]
     skills: BTreeMap<String, Policy>,
+    #[serde(default, deserialize_with = "explicit_option")]
+    profile_sync: Option<profile::Policy>,
     #[serde(default, deserialize_with = "explicit_option")]
     discovery: Option<discovery::Policy>,
     #[serde(default)]
     prepare: bool,
+    #[serde(default, deserialize_with = "explicit_option")]
+    preview: Option<bool>,
     #[serde(default, deserialize_with = "explicit_option")]
     resume: Option<resume::Request>,
 }
@@ -353,11 +361,12 @@ impl Config {
         if config.schema != 1
             || !matches!(
                 config.scope.as_str(),
-                "hermes-profile" | "openclaw-profile" | "openclaw-workspace"
+                "hermes-profile" | "openclaw-profile" | "openclaw-workspace" | "harness-profile"
             )
             || (config.scope != "openclaw-workspace" && config.root != config.profile)
-            || config.state_dir != config.profile.join(STATE_DIR)
+            || !config.valid_state_dir()
             || config.state_dir.starts_with(&skills_root)
+            || skills_root.starts_with(&config.state_dir)
             || [&config.token_file, &config.executable]
                 .iter()
                 .any(|path| path.starts_with(&skills_root) || path.starts_with(&config.state_dir))
@@ -371,12 +380,26 @@ impl Config {
             .into_iter()
             .all(|path| strict_path(path))
             || !(1..=128).contains(&config.owner.len())
+            || !config.owner.as_bytes()[0].is_ascii_alphanumeric()
             || !config
                 .owner
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._:@-".contains(&b))
+            || config.preview == Some(false)
             || config.skills.len() > MAX_SKILLS
-            || (config.discovery.is_none() && (config.skills.is_empty() || config.prepare))
+            || (config.profile_sync.is_none()
+                && config.discovery.is_none()
+                && (config.skills.is_empty() || config.prepare))
+            || config.profile_sync.as_ref().is_some_and(|mode| {
+                !mode.valid()
+                    || !config.skills.is_empty()
+                    || config.discovery.is_some()
+                    || config.prepare
+                    || config
+                        .resume
+                        .as_ref()
+                        .is_some_and(|r| !mode.backup || !mode.selects(&r.name))
+            })
             || config
                 .discovery
                 .as_ref()
@@ -404,6 +427,12 @@ impl Config {
         }
         config.registry = registry_url(&config.registry)?;
         Ok(config)
+    }
+
+    fn valid_state_dir(&self) -> bool {
+        let base = self.profile.join(STATE_DIR);
+        self.state_dir == base
+            || (self.scope == "openclaw-workspace" && self.state_dir == base.join(&self.owner))
     }
 
     fn binding(&self) -> Binding {
@@ -499,16 +528,30 @@ fn lock_state(config: &Config) -> Result<FlockGuard<OwnedFd>> {
             Err(_) => return Err("unsafe-state"),
         }
     }
-    let directory = fs::openat(&profile, STATE_DIR, DIRECTORY, Mode::empty()).map_err(|error| {
-        if config.resume.is_some() && error == Errno::NOENT {
-            "resume-not-enrolled"
-        } else {
-            "unsafe-state"
-        }
-    })?;
+    let mut directory =
+        fs::openat(&profile, STATE_DIR, DIRECTORY, Mode::empty()).map_err(|error| {
+            if config.resume.is_some() && error == Errno::NOENT {
+                "resume-not-enrolled"
+            } else {
+                "unsafe-state"
+            }
+        })?;
     let info = fs::fstat(&directory).map_err(|_| "unsafe-state")?;
     if info.st_uid != geteuid().as_raw() || info.st_mode & 0o7777 != 0o700 {
         return Err("unsafe-state");
+    }
+    if config.state_dir != config.profile.join(STATE_DIR) {
+        match fs::mkdirat(&directory, config.owner.as_str(), DIR_MODE) {
+            Ok(()) => fs::fsync(&directory).map_err(|_| "unsafe-state")?,
+            Err(Errno::EXIST) => (),
+            Err(_) => return Err("unsafe-state"),
+        }
+        directory = fs::openat(&directory, config.owner.as_str(), DIRECTORY, Mode::empty())
+            .map_err(|_| "unsafe-state")?;
+        let info = fs::fstat(&directory).map_err(|_| "unsafe-state")?;
+        if info.st_uid != geteuid().as_raw() || info.st_mode & 0o7777 != 0o700 {
+            return Err("unsafe-state");
+        }
     }
     FlockGuard::acquire(directory, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
         if error == Errno::AGAIN {
@@ -674,7 +717,13 @@ fn registry(config: &Config) -> Result<RemoteClient> {
         return Err("invalid-credential");
     }
     let token = std::str::from_utf8(token).map_err(|_| "invalid-credential")?;
-    RemoteClient::with_timeout(&config.registry, Some(token), Duration::from_secs(4))
+    // Profile-wide writes can queue together at startup. Keep the original
+    // per-request budget for named and discovery clients.
+    let timeout = config
+        .profile_sync
+        .as_ref()
+        .map_or(4, |mode| mode.request_timeout_secs);
+    RemoteClient::with_timeout(&config.registry, Some(token), Duration::from_secs(timeout))
         .map_err(|_| "registry-unavailable")
 }
 
@@ -809,12 +858,7 @@ fn matches_revision(row: &Revision, owner: &str, name: &str, revision: u64, dige
 }
 
 fn check_unmanaged(target: &Path, name: &str) -> Result<()> {
-    let status = managed_install::status(target, false).map_err(|_| "local-check-failed")?;
-    let installed = status["installed"].as_array().ok_or("local-check-failed")?;
-    if installed
-        .iter()
-        .any(|item| item["name"].as_str() == Some(name))
-    {
+    if managed_install::is_installed(target, name).map_err(|_| "local-check-failed")? {
         return Err("managed-install");
     }
     Ok(())
@@ -883,9 +927,18 @@ fn check_source(target: &Path, relative: &str, hermes: bool) -> Result<PathBuf> 
     Ok(path)
 }
 
-fn capture(path: &Path) -> Result<package::Tree> {
-    let tree = package_tree::read_sync_tree_at(open_source(path)?).map_err(|error| {
-        if error.to_string().contains("changed while reading") {
+fn capture(path: &Path, config: &Config) -> Result<package::Tree> {
+    let owner = if config.profile_sync.is_some() {
+        let private = profile::private_dir(&config.root).map_err(|_| "unsafe-file")?
+            || profile::private_dir(&config.root.join("skills")).map_err(|_| "unsafe-file")?;
+        Some((geteuid().as_raw(), private))
+    } else {
+        None
+    };
+    let tree = package_tree::read_sync_tree_at(open_source(path)?, owner).map_err(|error| {
+        if error.to_string() == "unsafe-file" {
+            "unsafe-file"
+        } else if error.to_string().contains("changed while reading") {
             "unstable-file"
         } else {
             "invalid-skill"
@@ -1003,7 +1056,13 @@ impl Sync<'_> {
         Ok(Some(ReviewReceipt::Submitted(ticket)))
     }
 
-    fn reconcile(&mut self, name: &str, policy: &Policy, scoped: bool) -> Result<Value> {
+    fn reconcile(
+        &mut self,
+        name: &str,
+        policy: &Policy,
+        scoped: bool,
+        known: Option<&[Revision]>,
+    ) -> Result<Value> {
         let entry = self
             .state
             .skills
@@ -1017,7 +1076,13 @@ impl Sync<'_> {
             return Ok(ReviewReceipt::progress(reviewed, "submitted", 0));
         }
         let owner = &self.config.owner;
-        let rows = history(&self.registry, owner, name, None)?;
+        let fetched;
+        let rows = if let Some(known) = known {
+            known
+        } else {
+            fetched = history(&self.registry, owner, name, None)?;
+            &fetched
+        };
         let latest = rows.first();
         let head = latest.map_or(0, |row| row.revision);
         let entry = &self.state.skills[name];
@@ -1068,8 +1133,19 @@ impl Sync<'_> {
         let relative = policy.path.as_deref().unwrap_or(name);
         let hermes = self.config.scope == "hermes-profile";
         let path = check_source(&skills_root, relative, hermes)?;
-        let tree = capture(&path)?;
+        let tree = capture(&path, self.config)?;
+        if self.config.profile_sync.is_some() {
+            profile::check_backup(Some(&self.registry), relative, &tree)?;
+        }
         let digest = package::tree_digest(&tree);
+        // An initial profile enrollment may adopt an exact prior backup (for
+        // example from bootstrap), but must never replace an unfamiliar head.
+        if self.config.profile_sync.is_some()
+            && entry.digest.is_none()
+            && latest.is_some_and(|row| row.digest != digest)
+        {
+            return Err("remote-drift");
+        }
         if latest.is_some_and(|row| row.digest == digest) {
             if entry.digest.is_none() {
                 self.state.skills.get_mut(name).unwrap().digest = Some(digest);
@@ -1182,6 +1258,15 @@ impl Sync<'_> {
 }
 
 pub fn run(input: impl Read) -> Result<Value> {
+    run_request(input, false)
+}
+
+/// Offline backup inventory. Do not open a credential or create a journal.
+pub fn preview(input: impl Read) -> Result<Value> {
+    run_request(input, true)
+}
+
+fn run_request(input: impl Read, preview: bool) -> Result<Value> {
     let mut source = Vec::new();
     input
         .take((MAX_METADATA + 1) as u64)
@@ -1191,6 +1276,9 @@ pub fn run(input: impl Read) -> Result<Value> {
         return Err("invalid-config");
     }
     let config = Config::parse(&source)?;
+    if preview || config.preview == Some(true) {
+        return profile::preview(&config);
+    }
     let directory = match lock_state(&config) {
         Err("busy") => return Ok(json!({"status": "busy"})),
         other => other?,
@@ -1262,6 +1350,10 @@ pub fn run(input: impl Read) -> Result<Value> {
         state_dir: &directory,
         journal_error: None,
     };
+    if let Some(mode) = &config.profile_sync {
+        access?;
+        return profile::run(&mut sync, mode);
+    }
     let mut outcomes = BTreeMap::new();
     for (name, policy) in &policies {
         if let Err(status) = access {
@@ -1287,7 +1379,7 @@ pub fn run(input: impl Read) -> Result<Value> {
         } else {
             Ok(())
         };
-        let receipt = scope_check.and_then(|()| sync.reconcile(name, policy, scoped));
+        let receipt = scope_check.and_then(|()| sync.reconcile(name, policy, scoped, None));
         if let Some(error) = sync.journal_error {
             return Err(error);
         }

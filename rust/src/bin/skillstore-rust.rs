@@ -27,11 +27,15 @@ Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
   tracked submit NAME N VERSION [--agents ID,ID] (all agents when omitted).
   tracked reviews, review-get ID OUTPUT, decide ID approve|reject [--agents ID,ID] [--note TEXT].
   tracked promotions, assigned, assigned-get ID OUTPUT. Operators select an agent with --owner ID.
+  tracked agents [--after-owner ID], groups, group-delete ID --expected-generation GENERATION.
+  tracked sync-status [--owner ID], group-status ID --expected-generation GENERATION.
+  tracked group-save ID --publisher ID --agents ID,ID --skills NAME,NAME [--expected-generation GENERATION].
   Optional loopback settings: serve --web-settings FILE [--private-read] [--no-web-ui].
 Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
-Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
+Agent setup: sync-plugin hermes|openclaw /absolute/path/to/skillstore-sync (new directory only).
+Private backup and reviewed updates: auto-sync [--preview] (reads a scoped reconciler request from stdin).
 The published Python CLI remains available for older installations.";
 
 const APP_HELP: &str = "Open the installed Linux Skillstore desktop app.
@@ -68,6 +72,8 @@ After installing a user definition, run skillstore-rust service start.";
 fn command_help(args: &[String]) -> String {
     match parse_global(args) {
         Ok((_, "app", _)) => APP_HELP.to_owned(),
+        Ok((_, "sync-plugin", _)) => "Usage: skillstore-rust sync-plugin hermes|openclaw /absolute/path/to/skillstore-sync\nExport into a new directory under an existing owned parent. Existing files and host settings are left alone.".to_owned(),
+        Ok((_, "auto-sync", _)) => "Usage: skillstore-rust auto-sync [--preview] < request.json\nGenerate a scoped JSON request under Agent skills in the registry dashboard.\nUse --preview to inspect local backup candidates offline without writing state.".to_owned(),
         Ok((_, "service", rest)) => match rest.first().map(String::as_str) {
             Some("install") => SERVICE_INSTALL_HELP.to_owned(),
             Some("uninstall") => "Usage: skillstore-rust service uninstall --yes [--json]\nRemove the user service definition and keep registry data and credentials.".to_owned(),
@@ -924,6 +930,22 @@ fn listen_port(raw: &str) -> Result<u16> {
 fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<Value>> {
     use skillstore_port::{access_tokens, mcp_local, native_service};
     match cmd {
+        "sync-plugin" => {
+            let [runtime, path] = args else {
+                return Err(Failure::syntax(
+                    "expected hermes or openclaw and an absolute destination",
+                ));
+            };
+            skillstore_port::auto_sync::export_plugin(runtime, Path::new(path))
+                .map(Some)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::InvalidInput {
+                        Failure::usage(e.to_string())
+                    } else {
+                        Failure::io(e)
+                    }
+                })
+        }
         "serve" => {
             let options = Options::parse(
                 args,
@@ -1168,10 +1190,13 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 ));
             }
             let (flags, count): (&[&str], usize) = match subgroup.as_str() {
-                "profile" => (&["owner"], 0),
+                "profile" | "sync-status" => (&["owner"], 0),
                 "assigned" | "promotions" => (&["owner", "after-id"], 0),
                 "assigned-get" => (&["owner"], 2),
-                "owners" => (&["after-owner"], 0),
+                "owners" | "agents" => (&["after-owner"], 0),
+                "groups" => (&[], 0),
+                "group-save" => (&["publisher", "agents", "skills", "expected-generation"], 1),
+                "group-delete" | "group-status" => (&["expected-generation"], 1),
                 "list" => (&["owner", "after-name"], 0),
                 "history" => (&["owner", "before-revision"], 1),
                 "save" => (&["owner", "expected-revision"], 1),
@@ -1191,6 +1216,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             };
             let (method, params, output) = match subgroup.as_str() {
                 "profile" => ("tracked_profile", json!({"owner":opts.get("owner")}), None),
+                "sync-status" => (
+                    "tracked_sync_status",
+                    json!({"owner":opts.get("owner")}),
+                    None,
+                ),
                 "assigned" | "promotions" => (
                     if subgroup == "assigned" {
                         "tracked_assigned"
@@ -1205,9 +1235,35 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     json!({"owner":opts.get("owner"),"id":p[0]}),
                     Some(&p[1]),
                 ),
-                "owners" => (
-                    "tracked_owners",
+                "owners" | "agents" => (
+                    if subgroup == "agents" {
+                        "tracked_agents"
+                    } else {
+                        "tracked_owners"
+                    },
                     json!({"after_owner":opts.get("after-owner")}),
+                    None,
+                ),
+                "groups" => ("tracked_groups", json!({}), None),
+                "group-save" => (
+                    "tracked_group_save",
+                    json!({
+                        "id":p[0], "publisher":opts.require("publisher")?,
+                        "agents":opts.require("agents")?.split(',').map(str::trim).collect::<Vec<_>>(),
+                        "skills":opts.require("skills")?.split(',').map(str::trim).collect::<Vec<_>>(),
+                        "expected_generation":opts.get("expected-generation"),
+                    }),
+                    None,
+                ),
+                "group-delete" | "group-status" => (
+                    if subgroup == "group-status" {
+                        "tracked_group_status"
+                    } else {
+                        "tracked_group_delete"
+                    },
+                    json!({
+                        "id":p[0], "expected_generation":opts.require("expected-generation")?,
+                    }),
                     None,
                 ),
                 "list" => (
@@ -1255,7 +1311,9 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 ),
                 _ => unreachable!(),
             };
-            let (method, params) = if let Some(agents) = opts.get("agents") {
+            let (method, params) = if let Some(agents) =
+                opts.get("agents").filter(|_| subgroup != "group-save")
+            {
                 let mut selected = params;
                 selected["agents"] = json!(agents.split(',').map(str::trim).collect::<Vec<_>>());
                 (
@@ -1656,6 +1714,8 @@ fn main() -> ExitCode {
     {
         let result = if args.len() == 1 {
             skillstore_port::auto_sync::run(std::io::stdin().lock())
+        } else if args.as_slice() == ["auto-sync", "--preview"] {
+            skillstore_port::auto_sync::preview(std::io::stdin().lock())
         } else {
             Err("invalid-config")
         };

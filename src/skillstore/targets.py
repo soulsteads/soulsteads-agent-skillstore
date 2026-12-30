@@ -19,6 +19,7 @@ _PATHS = {
     ("pi", "project"): ".agents/skills",
     ("pi", "profile"): "skills",
     ("soulsteads", "profile"): "skills",
+    ("soulsteads-harness", "profile"): "skills",
 }
 
 _MANAGED = {
@@ -33,6 +34,7 @@ _MANAGED = {
     ("opencode", "profile"),
     ("pi", "project"),
     ("pi", "profile"),
+    ("soulsteads-harness", "profile"),
 }
 
 def plan_target(harness: str, scope: str, root: str) -> dict:

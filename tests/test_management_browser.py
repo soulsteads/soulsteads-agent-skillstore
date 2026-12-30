@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import re
+import time
 
 import pytest
 
@@ -495,14 +496,14 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
                     route.continue_()
                     return
                 held.append((route, route.fetch()))
-                page.evaluate('(count) => { window.fixtureUploadCount = count; }', len(held))
+                page.evaluate('(count) => document.documentElement.setAttribute("data-fixture-upload-count", String(count))', len(held))
 
             page.route('**/v1/{browser/,}rpc', defer_upload)
             metadata.fill(first)
             upload(b'invalid skill archive')
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 1')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '1')
             route, response = held[0]
             assert response.status == 422
             assert response.json()['error'] == 'validation_failed'
@@ -513,7 +514,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
             if layout == 'visual-zoom':
                 session = page.context.new_cdp_session(page)
                 session.send('Emulation.setPageScaleFactor', {'pageScaleFactor': 1.65})
-                page.wait_for_function('() => visualViewport.scale > 1.6')
+                assert page.evaluate('() => visualViewport.scale') > 1.6
             elif layout == 'dynamic-height':
                 page.set_viewport_size({'width': width, 'height': 460})
             route.fulfill(response=response)
@@ -548,7 +549,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
             metadata.fill(first)
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 2')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '2')
             route, response = held[1]
             assert response.status == 422
             upload(bundle('Earlier valid draft'))
@@ -562,7 +563,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
 
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 3')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '3')
             route, response = held[2]
             assert response.ok
             assert submitted() == {first}
@@ -680,6 +681,21 @@ def test_browser_restores_private_revision_as_new(tmp_path, browser_server):
             with page.expect_download() as restored_download:
                 guidance.get_by_role('button', name='Download restored revision').click()
             assert restored_download.value.path().read_bytes() == agent.tracked_package('sample-skill', 3)
+            guidance.get_by_role('button', name='Build profile resume request').click()
+            dialog = page.get_by_role('dialog')
+            dialog.get_by_label('Agent profile directory').fill('/srv/agents/author')
+            dialog.get_by_label('Skillstore executable').fill('/home/agent/.soulsteads/bin/soulsteads-skillstore')
+            dialog.get_by_label('Private token file path').fill('/home/agent/.soulsteads/skillstore/author.token')
+            dialog.get_by_role('button', name='Generate resume request').click()
+            complete = json.loads(dialog.locator('.snippet pre').inner_text())
+            assert complete['resume'] == request['resume']
+            assert complete['profile_sync'] == {'backup': True, 'request_timeout_secs': 10}
+            assert complete['state_dir'] == '/srv/agents/author/skillstore-sync'
+            assert complete['owner'] == 'browser-agent' and complete['profile'] == complete['root']
+            assert complete['executable'] == '/home/agent/.soulsteads/bin/soulsteads-skillstore'
+            assert complete['token_file'] == '/home/agent/.soulsteads/skillstore/author.token'
+            assert owner_key not in dialog.inner_text() and operator_key not in dialog.inner_text()
+            dialog.get_by_role('button', name='Close', exact=True).click()
 
             # Submit revision 1, then make a new private edit before reviewing.
             disconnect.click()
@@ -771,13 +787,21 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
             def hold_request(route):
                 if route.request.post_data_json['method'] == method and not held:
                     held.append((route, route.fetch()))
-                    page.evaluate('() => { window.fixtureResponseHeld = true; }')
+                    page.evaluate('() => document.documentElement.setAttribute("data-fixture-response-held", "true")')
                 else:
                     route.continue_()
 
-            page.route(f'{origin}/v1/{{browser/,}}rpc', hold_request)
+            def wait_for_restore():
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if restore_button.evaluate('button => !button.disabled'):
+                        return
+                    page.wait_for_timeout(25)
+                raise AssertionError('Restore button remained disabled')
+
+            page.route('**/v1/{browser/,}rpc', hold_request)
             restore.click()
-            page.wait_for_function('() => window.fixtureResponseHeld === true')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-response-held', 'true')
             assert restore_button.evaluate('button => button.disabled')
             route, response = held[0]
             if phase == 'save-response':
@@ -785,7 +809,7 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
                 assert agent.tracked_history(name='sample-skill')[0]['revision'] == 3
                 page.get_by_role('button', name='Show revisions').click()
                 route.fulfill(response=response)
-                page.wait_for_function('(button) => !button.disabled', arg=restore_button)
+                wait_for_restore()
                 browser_api.expect(page.locator('#view article > p').filter(has_text='Revision 3')).to_be_visible()
                 browser.close()
                 return
@@ -806,7 +830,7 @@ def test_browser_restore_keeps_write_and_view_lifetimes_separate(tmp_path, phase
             browser_api.expect(status).to_have_text('0 skills found.')
             assert len(held) == 1, 'Expected exactly one deferred response'
             route.fulfill(response=response)
-            page.wait_for_function('(button) => !button.disabled', arg=restore_button)
+            wait_for_restore()
             expected_revisions = [2, 1] if phase == 'package-read' else [3, 2, 1]
             assert [item['revision'] for item in agent.tracked_history(name='sample-skill')] == expected_revisions
             browser_api.expect(status).to_have_text('0 skills found.')

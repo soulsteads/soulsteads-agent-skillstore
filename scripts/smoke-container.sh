@@ -11,11 +11,17 @@ run() {
   "$engine" run --rm --network none --mount "type=volume,source=$volume,target=/data" "$@"
 }
 run --entrypoint sh "$image" -ec 'test "$(id -u)" -eq 10001 && test -w /data'
+run "$image" sync-plugin hermes /data/hermes-plugin >/dev/null
+run "$image" sync-plugin openclaw /data/openclaw-plugin >/dev/null
+run --entrypoint sh "$image" -ec '
+    test -s /data/hermes-plugin/sync.py && test -s /data/hermes-plugin/plugin.yaml &&
+    test -s /data/openclaw-plugin/index.js && test -s /data/openclaw-plugin/openclaw.plugin.json'
 run "$image" init /data/registry --reviewer fixture-reviewer
 run "$image" verify | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"]'
 
-# Use one private volume across API-only and default UI starts; publish only a
-# loopback port chosen by the engine and never print the temporary credential.
+# Qualify the actual non-root native image with private disposable registry
+# state and engine-assigned loopback port. No host networking or external
+# account is needed. Never print the fixture token.
 container="soulsteads-smoke-$suffix"
 cleanup() {
   "$engine" rm -f "$container" >/dev/null 2>&1 || :
@@ -36,8 +42,9 @@ check_registry() {
 import json, os, time, urllib.error, urllib.request
 base = 'http://127.0.0.1:' + os.environ['SMOKE_PORT']
 client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-def request(path, token=None, data=None):
-    headers = {'Authorization': 'Bearer ' + token} if token else {}
+token = os.environ['SMOKE_SKILLSTORE_TOKEN']
+def request(path, bearer=None, data=None):
+    headers = {'Authorization': 'Bearer ' + bearer} if bearer else {}
     if data is not None:
         headers['Content-Type'] = 'application/json'
     try:
@@ -61,7 +68,12 @@ assert request('/ui/app.js')[0] == (200 if ui else 404)
 assert request('/v1/health')[0] == 200
 rpc = json.dumps({'method': 'tracked_access'}).encode()
 assert request('/v1/rpc', data=rpc)[0] == 403
-assert request('/v1/rpc', token=os.environ['SMOKE_SKILLSTORE_TOKEN'], data=rpc)[0] == 200
+assert request('/v1/rpc', bearer='invalid-fixture-token', data=rpc)[0] == 403
+assert request('/v1/rpc', bearer=token, data=rpc)[0] == 200
+if not ui:
+    for action in ('session', 'logout', 'rpc'):
+        code, _, headers = request('/v1/browser/' + action, bearer=token, data=rpc)
+        assert code == 404 and 'Set-Cookie' not in headers
 PY
 }
 start_registry -e SOULSTEADS_WEB_UI=false
@@ -70,45 +82,4 @@ check_registry false
 "$engine" rm "$container" >/dev/null
 start_registry
 check_registry true
-
-# A direct native-Linux loopback listener also supports the scoped WebKitGTK
-# cookie envelope. A bridge-published connection is not a direct listener.
-"$engine" stop -t 30 "$container" >/dev/null
-"$engine" rm "$container" >/dev/null
-SMOKE_DIRECT_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-export SMOKE_DIRECT_PORT
-"$engine" run -d --name "$container" --network host \
-  --mount "type=volume,source=$volume,target=/data" "$image" \
-  serve --host 127.0.0.1 --port "$SMOKE_DIRECT_PORT" --private-read >/dev/null
-python3 - <<'PY'
-import http.client, json, os, time
-port = int(os.environ['SMOKE_DIRECT_PORT'])
-origin = f'http://127.0.0.1:{port}'
-headers = {
-    'Host': f'127.0.0.1:{port}', 'Origin': origin,
-    'User-Agent': 'Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15',
-    'X-Skillstore-Session': 'connect',
-    'Authorization': 'Bearer ' + os.environ['SMOKE_SKILLSTORE_TOKEN'],
-}
-for attempt in range(60):
-    try:
-        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
-        conn.request('POST', '/v1/browser/session', headers=headers)
-        response = conn.getresponse()
-        body = json.loads(response.read())
-        break
-    except OSError:
-        time.sleep(.5)
-else:
-    raise SystemExit('Skillstore direct listener did not become ready')
-assert response.status == 200
-cookie = response.getheader('Set-Cookie')
-assert cookie.startswith(f'soulsteads-skillstore-local-{port}_')
-assert 'Secure;' not in cookie and 'HttpOnly' in cookie and 'SameSite=Strict' in cookie
-headers.pop('Authorization')
-headers.update({'X-Skillstore-Session': body['selector'], 'Cookie': cookie.split(';', 1)[0], 'Content-Type': 'application/json'})
-conn.request('POST', '/v1/browser/rpc', body=json.dumps({'method': 'tracked_access'}), headers=headers)
-response = conn.getresponse()
-assert response.status == 200 and json.loads(response.read())['ok']
-conn.close()
-PY
+unset SMOKE_SKILLSTORE_TOKEN

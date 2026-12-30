@@ -15,7 +15,7 @@ Skillstore lets you share reviewed skills, adopt specific versions in local agen
 | Connect an agent or harness | [MCP](usage.md#mcp), [native targets](usage.md#native-targets) |
 | Track one agent's private skill history | [Agent skills](usage.md#agent-skills-and-global-approval) |
 | Back up an existing Hermes profile | [Initial private backup](initial-hermes-backup.md) |
-| Save later changes from Hermes or OpenClaw | [Automatic skill sync](automatic-skill-sync.md) |
+| Back up and update agents in Hermes, OpenClaw and Agent Harness | [Automatic skill sync](automatic-skill-sync.md) |
 | Recover a skill or investigate an interrupted change | [Recovery and backup](usage.md#recovery-and-backup) |
 
 ## Connections and reference

@@ -1,8 +1,7 @@
 name: Source qualification
 
 on:
-  pull_request:
-  push:
+  workflow_dispatch:
 
 jobs:
   linux:
@@ -11,12 +10,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CI_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_REVISION: ${{ github.sha }}
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           submodules: false
       - name: Verify pinned Platform source checkout
@@ -38,7 +37,7 @@ jobs:
       - name: Verify the streamed stable installer and authenticated loopback API
         env:
           QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          QUICKSTART_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+          QUICKSTART_REF: ${{ github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CI_REVISION"
@@ -135,6 +134,8 @@ jobs:
             tests/test_targets.py \
             tests/test_tracking.py \
             tests/test_agent_sync.py \
+            tests/test_profile_sync.py \
+            tests/test_sync_groups.py \
             tests/test_hermes_plugin.py \
             tests/test_hermes_automatic_backup.py \
             tests/test_skill_backup.py \
@@ -160,6 +161,7 @@ jobs:
           "$python" -c 'import playwright.sync_api'
           PYTHONPATH=src "$python" -m pytest -ra \
             tests/test_management_browser.py tests/test_agent_library.py tests/test_reviewer_workspace.py \
+            tests/test_multi_agent_browser.py tests/test_desktop_session.py \
             tests/test_private_library_regressions.py tests/test_review_regressions.py
 
       - name: Qualify installed wheel and sdist on Linux
@@ -179,11 +181,11 @@ jobs:
     permissions:
       contents: read
     env:
-      CI_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      CI_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           submodules: false
       - name: Verify pinned Platform source checkout

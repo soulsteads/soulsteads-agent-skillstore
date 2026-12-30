@@ -4,6 +4,13 @@ version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
+# The two host directories point to live development sources. Package only
+# the adapter files that sync-plugin exports, even in a dirty checkout.
+exclude = [
+    "**/__pycache__/", "**/*.pyc", "/host_plugins/*/*",
+    "!/host_plugins/hermes/__init__.py", "!/host_plugins/hermes/plugin.yaml", "!/host_plugins/hermes/sync.py",
+    "!/host_plugins/openclaw/index.js", "!/host_plugins/openclaw/openclaw.plugin.json", "!/host_plugins/openclaw/package.json",
+]
 description = "Native Soulsteads Agent Skillstore registry and CLI"
 
 [dependencies]
@@ -27,6 +34,9 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 getrandom = "0.3"
+argon2 = { version = "=0.5.3", features = ["zeroize"] }
+subtle = "=2.6.1"
+zeroize = "=1.9.2"
 tempfile = "3"
 rusqlite = { version = "=0.38.0", features = ["bundled", "limits"] }
 time = "0.3"

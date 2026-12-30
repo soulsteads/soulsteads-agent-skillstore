@@ -167,7 +167,7 @@ def test_browser_first_pending_and_reviewed_instructions(stored, width, reveal_s
         if width == 390 and browser.browser_type.name == "chromium":
             page.context.new_cdp_session(page).send("Emulation.setPageScaleFactor", {"pageScaleFactor": 1.25})
             assert page.evaluate("() => window.visualViewport.scale") == 1.25
-        assert page.locator("dialog").evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+        assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth + 1")
         page.keyboard.press("Escape")
         api.expect(dialog).not_to_be_visible()
         reveal_sections(page)

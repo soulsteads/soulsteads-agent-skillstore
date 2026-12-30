@@ -1,4 +1,5 @@
 import os
+import socket
 import shutil
 import subprocess
 import sys
@@ -54,9 +55,12 @@ def test_app_uses_the_fixed_installed_executable_and_port_order(tmp_path, native
         return subprocess.run([cli, *args], env=env, capture_output=True, text=True,
                               check=check, timeout=15)
 
-    missing = run("app", check=False)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        unused_port = sock.getsockname()[1]
+    missing = run("app", "--port", str(unused_port), check=False)
     assert missing.returncode not in (0, 23)
-    assert "~/.soulsteads/bin" in missing.stderr
+    assert "not running or is not reachable" in missing.stderr
 
     launcher.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
     launcher.chmod(0o755)
@@ -82,6 +86,53 @@ def test_app_uses_the_fixed_installed_executable_and_port_order(tmp_path, native
 
     launcher.chmod(0o777)
     preference.unlink()
-    unsafe = run("app", check=False)
+    unsafe = run("app", "--port", str(unused_port), check=False)
     assert unsafe.returncode not in (0, 23)
-    assert "~/.soulsteads/bin" in unsafe.stderr
+    assert "not running or is not reachable" in unsafe.stderr
+
+
+def test_browser_fallback_requires_a_live_skillstore_and_keeps_setup_private(monkeypatch, capsys):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    from skillstore import desktop
+    from skillstore.errors import UsageError
+
+    class Handler(BaseHTTPRequestHandler):
+        product = "skillstore"
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("X-Soulsteads-Product", self.product)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_port
+    try:
+        desktop._probe(port)
+        Handler.product = "another-product"
+        with pytest.raises(UsageError, match="did not identify"):
+            desktop._probe(port)
+        Handler.product = "skillstore"
+        monkeypatch.setattr(desktop, "_trusted_executable", lambda *_: Path("/bin/false"))
+        monkeypatch.setenv("DISPLAY", ":fixture")
+        desktop.launch(port, None)
+        output = capsys.readouterr()
+        assert f"http://127.0.0.1:{port}/" in output.out
+        assert "could not start" in output.err
+        monkeypatch.delenv("DISPLAY", raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        private = Path("/private/open-setup.html")
+        with pytest.raises(UsageError, match="still needs validation"):
+            desktop.launch(port, private)
+        output = capsys.readouterr()
+        assert f"http://127.0.0.1:{port}/" in output.out
+        assert str(private) not in output.out + output.err
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

@@ -62,15 +62,30 @@ pub(crate) fn read_exact_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn read_sync_tree_at(root: impl AsFd) -> Result<Tree, TreeError> {
-    read_with_policy(root, Policy::Sync)
+pub(crate) fn read_sync_tree_at(
+    root: impl AsFd,
+    owner: Option<(u32, bool)>,
+) -> Result<Tree, TreeError> {
+    read_with_policy(root, Policy::Sync(owner))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Policy {
     Package,
     Exact,
-    Sync,
+    Sync(Option<(u32, bool)>),
+}
+
+impl Policy {
+    fn check_owner(self, info: &Stat) -> Result<(), TreeError> {
+        if let Self::Sync(Some((uid, private))) = self {
+            let denied = if private { 0o002 } else { 0o022 };
+            if info.st_uid != uid || info.st_mode & denied != 0 {
+                return Err(reject("unsafe-file"));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn read_with_policy(root: impl AsFd, policy: Policy) -> Result<Tree, TreeError> {
@@ -93,7 +108,7 @@ struct Scan {
 
 impl Scan {
     fn walk(&mut self, current: &impl AsFd, prefix: &str, depth: usize) -> Result<(), TreeError> {
-        let sync = self.policy == Policy::Sync;
+        let sync = matches!(self.policy, Policy::Sync(_));
         let exact = self.policy == Policy::Exact;
         let max_depth = if sync { 32 } else { MAX_DEPTH };
         let max_entries = if sync { MAX_FILES } else { MAX_ENTRIES };
@@ -101,6 +116,9 @@ impl Scan {
             return Err(reject("package directory nesting limit exceeded"));
         }
         let original = sync.then(|| fs::fstat(current)).transpose()?;
+        if let Some(ref info) = original {
+            self.policy.check_owner(info)?;
+        }
         for entry in fs::Dir::read_from(current)? {
             let entry = entry?;
             let raw = entry.file_name();
@@ -163,6 +181,7 @@ impl Scan {
                     {
                         return Err(reject(format!("file changed while opening: {relative}")));
                     }
+                    self.policy.check_owner(&opened)?;
                     let mut bytes = Vec::new();
                     let mut file = std::fs::File::from(fd);
                     (&mut file)

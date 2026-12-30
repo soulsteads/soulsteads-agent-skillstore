@@ -6,6 +6,7 @@ a caller is using this target; unregistered sessions must be stopped by users.
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import os
@@ -280,27 +281,68 @@ class Installation:
         files = pkg.unpack(store.package(name, release["version"]))
         pkg.verify_digest(files, release["digest"], "download")
         pkg.require_valid(files, name)
+        return self.preview_package(name, release, files, recover=recover)
+
+    def preview_package(self, name, release, files, *, recover=True):
         with self.lock(create=False, recover=recover) as meta:
             old = self._state()["installed"].get(name) if meta else None
             self._clean(name, old)
             before = pkg.read_tree(self.root / name) if old else {}
             return {"release": release, "current": old, **pkg.diff_trees(before, files)}
 
-    def install(self, store, name, version=None):
+    @staticmethod
+    def assigned_package(call, location, name, assignment):
+        """The recipient receives the immutable approval and bytes in a single response."""
+        if not re.fullmatch(r"selected-[0-9a-f]{32}", assignment):
+            raise UsageError("expected a selected review ID")
+        response = call("tracked_assigned_package", id=assignment)
+        grant = response["assigned"]
+        if (grant.get("id") != assignment or grant.get("name") != name
+                or not isinstance(grant.get("decided_at"), str) or not grant["decided_at"]):
+            raise NotReviewed("registry did not confirm the requested assignment")
+        pkg.parse_version(grant["version"])
+        files = pkg.unpack(base64.b64decode(response["package_b64"], validate=True))
+        pkg.verify_digest(files, grant["digest"], "assignment")
+        pkg.require_valid(files, name)
+        receipt = {"name": name, "version": grant["version"], "digest": grant["digest"],
+                   "store": location, "provenance": {"type": "assignment", "id": assignment},
+                   "review": {"digest_reviewed": grant["digest"], "decided_at": grant["decided_at"]}}
+        return receipt, files
+
+    def reviewed_package(self, store, name, version=None):
         release = store.release(name, version)
         self._require_reviewed(release)
+        if release["name"] != name or (version is not None and release["version"] != version):
+            raise NotReviewed("release does not match the requested skill and version")
         files = pkg.unpack(store.package(name, release["version"]))
         pkg.verify_digest(files, release["digest"], "download")
         pkg.require_valid(files, name)
         # Re-check status after download, before publication into the local target.
         fresh = store.release(name, release["version"])
         self._require_reviewed(fresh)
-        if fresh["digest"] != release["digest"]:
+        if (fresh["name"] != name or fresh["version"] != release["version"]
+                or fresh["digest"] != release["digest"]):
             raise NotReviewed("release changed or was withdrawn during download")
         receipt = {"name": name, "version": release["version"], "digest": release["digest"],
                    "store": store.location, "provenance": release["provenance"], "review": release["review"]}
+        return receipt, files
+
+    def install(self, store, name, version=None):
+        receipt, files = self.reviewed_package(store, name, version)
         with self.lock():
             return self._replace(name, files, receipt)
+
+    def sync_install(self, name, files, receipt, expected):
+        """Check the full prior receipt again after downloading, under the target lock."""
+        with self.lock():
+            current = self._state()
+            if current["installed"].get(name) != expected or name in current.get("removed", {}):
+                raise Conflict("installation changed during automatic sync")
+            return self._replace(name, files, receipt)
+
+    def is_installed(self, name):
+        with self.lock(create=False, recover=False) as meta:
+            return bool(meta and name in self._state()["installed"])
 
     def _replace(self, name, files, receipt):
         self._name(name)

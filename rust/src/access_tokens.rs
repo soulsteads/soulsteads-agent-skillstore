@@ -11,6 +11,12 @@ use std::{
     path::Path,
 };
 
+// Native-only inert prerequisite; no runtime caller until private setup and
+// rate-limited browser authentication have been independently qualified.
+#[allow(dead_code)]
+#[path = "human_owner.rs"]
+pub(crate) mod human_owner;
+
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 type Tokens = BTreeMap<String, Entry>;
 
@@ -102,6 +108,22 @@ fn digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
+/// Operator directory identities only. Multiple credentials for the same
+/// profile must not duplicate the agent or expose token metadata.
+pub(crate) fn registered_agents(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let root = open_root(root)?;
+    let Some(access) = open_access(&root)? else {
+        return Ok(Default::default());
+    };
+    Ok(load(&access)?
+        .into_values()
+        .filter(|entry| {
+            entry.kind == "agent" && crate::tracked_schema::owner_id(&entry.actor).is_ok()
+        })
+        .map(|entry| entry.actor)
+        .collect())
+}
+
 /// Opaque lookup key, constructed only by parsing a bearer header. It is
 /// never accepted as a credential on the wire.
 #[derive(Clone)]
@@ -171,20 +193,33 @@ fn private_file(dir: &File, name: &str) -> io::Result<File> {
 }
 
 fn lock(root: &File) -> io::Result<crate::platform::FlockGuard<File>> {
+    lock_registry(root, OFlags::RDWR, FlockOperation::NonBlockingLockExclusive)
+}
+
+// Only read-only account snapshots may share the registry reader lock.
+#[allow(dead_code)]
+fn read_lock(root: &File) -> io::Result<crate::platform::FlockGuard<File>> {
+    lock_registry(root, OFlags::RDONLY, FlockOperation::NonBlockingLockShared)
+}
+
+fn lock_registry(
+    root: &File,
+    access: OFlags,
+    operation: FlockOperation,
+) -> io::Result<crate::platform::FlockGuard<File>> {
     let file = File::from(openat(
         root,
         ".lock",
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        access | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
         Mode::RUSR | Mode::WUSR,
     )?);
     check(&file, false)?;
-    let file =
-        crate::platform::FlockGuard::acquire(file, FlockOperation::NonBlockingLockExclusive)?;
+    let file = crate::platform::FlockGuard::acquire(file, operation)?;
     match statat(root, ".transaction.json", AtFlags::SYMLINK_NOFOLLOW) {
         Ok(_) => {
             return Err(invalid(
                 "registry transaction pending; recover before changing access tokens",
-            ))
+            ));
         }
         Err(rustix::io::Errno::NOENT) => {}
         Err(e) => return Err(e.into()),

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
 import secrets
@@ -23,7 +24,7 @@ _REVISION = '''CREATE TABLE revisions (
     PRIMARY KEY (owner, name, revision)
 ) WITHOUT ROWID'''
 _COLUMNS = 'owner, name, revision, digest, description, saved_by, saved_at'
-_TICKET = re.compile(r'[0-9a-f]{32}')
+_TICKET = re.compile(r'(?:selected-)?[0-9a-f]{32}')
 _SUBMISSIONS = '''CREATE TABLE submissions (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
     version TEXT NOT NULL, digest TEXT NOT NULL, submitted_by TEXT NOT NULL, submitted_kind TEXT NOT NULL,
@@ -32,6 +33,58 @@ _SUBMISSIONS = '''CREATE TABLE submissions (
     UNIQUE (owner, name, revision, version),
     FOREIGN KEY (owner, name, revision) REFERENCES revisions(owner, name, revision)
 ) WITHOUT ROWID'''
+# Keep restricted tickets physically separate so an older registry can never
+# treat a private distribution as a proposed public release.
+_SELECTED = _SUBMISSIONS.replace('TABLE submissions', 'TABLE selected_submissions').replace(
+    'note TEXT,', 'note TEXT, agents TEXT NOT NULL,').replace('revision, version)', 'revision, version, agents)')
+
+
+def _audience(ids):
+    if not isinstance(ids, list) or not 1 <= len(ids) <= 64:
+        raise UsageError('select between one and 64 agents')
+    agents = sorted(actor_id(item) for item in ids)
+    if len(set(agents)) != len(agents):
+        raise UsageError('duplicate agent ID')
+    return agents
+
+
+def _encoded(items):
+    return json.dumps(items, separators=(',', ':'))
+
+
+def _selected(db):
+    if db is None:
+        return False
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE name='selected_submissions'").fetchone()
+    if row and (not row[0] or row[0].split() != _SELECTED.split()):
+        raise IntegrityError('unrecognized selected review table')
+    return bool(row)
+
+
+def _review_source(db):
+    if _selected(db):
+        return '(SELECT *, NULL AS agents FROM submissions UNION ALL SELECT * FROM selected_submissions)'
+    return 'submissions'
+
+
+def _ticket_row(row):
+    result = dict(row)
+    raw = result.pop('agents', None)
+    if result['id'].startswith('selected-') != (raw is not None):
+        raise IntegrityError('inconsistent review audience')
+    if raw is not None:
+        try:
+            agents = _audience(json.loads(raw))
+        except (UsageError, ValueError, TypeError) as exc:
+            raise IntegrityError('invalid review audience') from exc
+        if raw != _encoded(agents):
+            raise IntegrityError('invalid review audience')
+        result['agents'] = agents
+    return result
+
+
+def _assigned(row):
+    return {key: row[key] for key in ('id', 'name', 'version', 'digest', 'decided_at')}
 
 
 def actor_id(value):
@@ -145,9 +198,53 @@ class AgentLibrary:
             raise PermissionDenied('only the designated operator can list agent libraries')
         after = '' if after_owner is None else actor_id(after_owner)
         with self._db() as db:
+            source = 'SELECT DISTINCT owner FROM revisions'
+            if _selected(db):
+                source += """ UNION SELECT j.value AS owner FROM selected_submissions s,
+                    json_each(s.agents) j WHERE s.status='reviewed'"""
             return [row[0] for row in db.execute(
-                'SELECT DISTINCT owner FROM revisions WHERE owner>? ORDER BY owner LIMIT ?',
+                f'SELECT owner FROM ({source}) WHERE owner>? ORDER BY owner LIMIT ?',
                 (after, _MAX_ROWS))] if db else []
+
+    def tracked_profile(self, owner=None):
+        owner = self._owner(owner)
+        with self._db() as db:
+            skills, revisions = db.execute('SELECT COUNT(DISTINCT name), COUNT(*) FROM revisions WHERE owner=?',
+                                           (owner,)).fetchone() if db else (0, 0)
+            assigned = db.execute("""SELECT COUNT(*) FROM selected_submissions s WHERE status='reviewed'
+                AND EXISTS(SELECT 1 FROM json_each(s.agents) WHERE value=?)""", (owner,)).fetchone()[0] if _selected(db) else 0
+        return dict(owner=owner, skills=skills, revisions=revisions, assigned=assigned)
+
+    def tracked_promotions(self, owner=None, after_id=None):
+        owner = self._owner(owner)
+        if after_id is not None and (not isinstance(after_id, str) or not _TICKET.fullmatch(after_id)):
+            raise UsageError('invalid review ID')
+        with self._db() as db:
+            return [_ticket_row(row) for row in db.execute(
+                f'SELECT * FROM {_review_source(db)} WHERE owner=? AND id>? ORDER BY id LIMIT ?',
+                (owner, after_id or '', _MAX_ROWS))] if db else []
+
+    def tracked_assigned(self, owner=None, after_id=None):
+        owner = self._owner(owner)
+        if after_id is not None and (not isinstance(after_id, str) or not after_id.startswith('selected-')
+                                     or not _TICKET.fullmatch(after_id)):
+            raise UsageError('invalid review ID')
+        with self._db() as db:
+            if not _selected(db):
+                return []
+            return [_assigned(_ticket_row(row)) for row in db.execute("""
+                SELECT * FROM selected_submissions s WHERE id>? AND status='reviewed'
+                AND EXISTS(SELECT 1 FROM json_each(s.agents) WHERE value=?) ORDER BY id LIMIT ?
+            """, (after_id or '', owner, _MAX_ROWS))]
+
+    def tracked_assigned_package(self, id, owner=None):
+        owner = self._owner(owner)
+        with self._db() as db:
+            row = self._submission(db, id)
+            if row['status'] != 'reviewed' or owner not in row.get('agents', []):
+                raise NotFound('no matching review submission')
+            data = self._submitted_bundle(db, row)
+            return {'assigned': _assigned(row), 'package_b64': base64.b64encode(data).decode()}
 
     def tracked_access(self):
         human = self.actor['kind'] == 'human'
@@ -237,6 +334,32 @@ class AgentLibrary:
                 (ticket, owner, name, revision, version, digest, actor_id(self.actor['actor']), self.actor['kind'], now()))
             return dict(self._submission(db, ticket))
 
+    def tracked_submit_selected(self, name, revision, version, agents, owner=None):
+        owner, name, revision = self._owner(owner), _name(name), _revision(revision)
+        audience = _audience(agents)
+        if not isinstance(version, str) or len(version) > 128 or not pkg.SEMVER_RE.fullmatch(version):
+            raise UsageError('invalid selected release version')
+        pkg.parse_version(version)
+        with self._db(write=True) as db:
+            return self._submit_selected(db, owner, name, revision, version, audience)
+
+    def _submit_selected(self, db, owner, name, revision, version, audience):
+        if not _selected(db):
+            db.execute(_SELECTED)
+        encoded = _encoded(audience)
+        existing = db.execute('''SELECT * FROM selected_submissions
+            WHERE owner=? AND name=? AND revision=? AND version=? AND agents=?''',
+            (owner, name, revision, version, encoded)).fetchone()
+        if existing:
+            return _ticket_row(existing)
+        digest, _ = self._bundle(db, owner, name, revision)
+        ticket = 'selected-' + secrets.token_hex(16)
+        db.execute('''INSERT INTO selected_submissions (id, owner, name, revision, version, digest, submitted_by,
+            submitted_kind, submitted_at, status, agents) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)''',
+            (ticket, owner, name, revision, version, digest, actor_id(self.actor['actor']),
+             self.actor['kind'], now(), encoded))
+        return self._submission(db, ticket)
+
     def _reviewer(self):
         if self.actor['kind'] != 'human' or not self.store._is_reviewer(self.actor):
             raise PermissionDenied('a designated human reviewer is required')
@@ -245,10 +368,14 @@ class AgentLibrary:
     def _submission(db, ticket):
         if not isinstance(ticket, str) or not _TICKET.fullmatch(ticket):
             raise UsageError('invalid review ID')
-        row = db.execute('SELECT * FROM submissions WHERE id=?', (ticket,)).fetchone() if db else None
+        selected = ticket.startswith('selected-')
+        if selected and not _selected(db):
+            raise NotFound('no matching review submission')
+        table = 'selected_submissions' if selected else 'submissions'
+        row = db.execute(f'SELECT * FROM {table} WHERE id=?', (ticket,)).fetchone() if db else None
         if row is None:
             raise NotFound('no matching review submission')
-        return row
+        return _ticket_row(row)
 
     def tracked_reviews(self, after_id=None):
         self._reviewer()
@@ -258,7 +385,7 @@ class AgentLibrary:
                 # A decision can remove the cursor from the queue, but the submission is retained.
                 row = self._submission(db, after_id)
                 after = (row['submitted_at'], row['id'])
-            return [dict(row) for row in db.execute('''SELECT * FROM submissions WHERE status='pending'
+            return [_ticket_row(row) for row in db.execute(f'''SELECT * FROM {_review_source(db)} WHERE status='pending'
                 AND (submitted_at, id) > (?, ?) ORDER BY submitted_at, id LIMIT ?''',
                 (*after, _MAX_ROWS))] if db else []
 
@@ -314,8 +441,42 @@ class AgentLibrary:
             raise IntegrityError('submitted revision digest changed')
         return bundle
 
+    def tracked_decide_selected(self, id, decision, agents, note=''):
+        self._reviewer()
+        if not isinstance(id, str) or not id.startswith('selected-'):
+            raise UsageError('expected a selected-agent review ID')
+        if decision not in ('approve', 'reject') or not isinstance(note, str) or len(note) > 4000:
+            raise UsageError('choose approve or reject and provide a note of at most 4000 characters')
+        status = 'reviewed' if decision == 'approve' else 'rejected'
+        with self._db(write=True) as db, self.store._lock():
+            self._reviewer()
+            row = self._submission(db, id)
+            if row['agents'] != _audience(agents):
+                raise Conflict('review recipients differ from this submission')
+            author = db.execute('SELECT saved_by FROM revisions WHERE owner=? AND name=? AND revision=?',
+                                (row['owner'], row['name'], row['revision'])).fetchone()[0]
+            reviewer = self.actor['actor']
+            if reviewer in (author, row['submitted_by']):
+                raise PermissionDenied('reviewer submitted or saved this content and cannot also review it')
+            if row['status'] != 'pending':
+                if (row['status'], row['reviewer'], row['note']) == (status, reviewer, note):
+                    return row
+                raise Conflict('this submission already has a decision')
+            if decision == 'approve':
+                self._submitted_bundle(db, row)
+                if db.execute("""SELECT 1 FROM selected_submissions s WHERE s.name=? AND s.version=?
+                    AND s.status='reviewed' AND s.digest<>? AND EXISTS(
+                        SELECT 1 FROM json_each(s.agents) a JOIN json_each(?) b ON a.value=b.value)
+                    LIMIT 1""", (row['name'], row['version'], row['digest'], _encoded(row['agents']))).fetchone():
+                    raise Conflict('a selected agent already has another digest for that version')
+            db.execute('UPDATE selected_submissions SET status=?, reviewer=?, decided_at=?, note=? WHERE id=?',
+                       (status, reviewer, now(), note, id))
+            return self._submission(db, id)
+
     def tracked_decide(self, id, decision, note=''):
         self._reviewer()
+        if isinstance(id, str) and id.startswith('selected-'):
+            raise UsageError('selected-agent decisions require the exact recipients')
         if decision not in ('approve', 'reject') or not isinstance(note, str) or len(note) > 4000:
             raise UsageError('choose approve or reject and provide a note of at most 4000 characters')
         status = 'reviewed' if decision == 'approve' else 'rejected'

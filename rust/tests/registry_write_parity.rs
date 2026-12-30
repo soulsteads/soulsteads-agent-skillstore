@@ -39,16 +39,20 @@ impl Store {
     }
 
     async fn start(&self) -> Server {
-        self.start_with_args(&[]).await
+        self.start_mode(&[], None).await
     }
 
-    async fn start_with_args(&self, args: &[&str]) -> Server {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_skillstore-rust"))
+    async fn start_mode(&self, args: &[&str], env: Option<&str>) -> Server {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_skillstore-rust"));
+        command.env_remove("SOULSTEADS_WEB_UI");
+        if let Some(value) = env {
+            command.env("SOULSTEADS_WEB_UI", value);
+        }
+        let mut child = command
             .arg("--store")
             .arg(&self.root)
             .args(["serve", "--port", "0"])
             .args(args)
-            .env_remove("SOULSTEADS_WEB_UI")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -124,11 +128,11 @@ async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
         .await
         .unwrap();
     assert!(asset.status().is_success());
+    assert!(asset.headers().get("x-soulsteads-product").is_none());
     assert_eq!(
         asset.headers()["content-type"],
         "text/javascript; charset=utf-8"
     );
-    assert!(asset.headers().get("x-soulsteads-product").is_none());
     for (path, content_type) in [
         ("/ui/app.css", "text/css; charset=utf-8"),
         ("/ui/favicon.svg", "image/svg+xml; charset=utf-8"),
@@ -147,37 +151,97 @@ async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
 }
 
 #[tokio::test]
-async fn no_web_ui_keeps_authenticated_rpc_available() {
+async fn api_only_disables_browser_surfaces_without_changing_registry_authority() {
     let store = Store::new();
-    let server = store
-        .start_with_args(&["--no-web-ui", "--private-read"])
-        .await;
-    let origin = server.url.strip_suffix("/v1/rpc").unwrap();
-    for path in ["/", "/ui/app.js"] {
-        assert_eq!(
-            server
+    for (args, env) in [
+        (vec!["--private-read"], Some("false")),
+        (vec!["--private-read"], Some("0")),
+        (vec!["--private-read", "--no-web-ui"], Some("true")),
+        (vec!["--private-read", "--no-web-ui"], Some("invalid")),
+    ] {
+        let server = store.start_mode(&args, env).await;
+        let origin = server.url.strip_suffix("/v1/rpc").unwrap();
+        for path in [
+            "/",
+            "/ui/app.js",
+            "/ui/library.js",
+            "/ui/agents.js",
+            "/ui/app.css",
+            "/ui/favicon.svg",
+            "/ui/sync-issues.json",
+        ] {
+            let response = server
                 .client
                 .get(format!("{origin}{path}"))
                 .send()
                 .await
-                .unwrap()
-                .status(),
-            404
+                .unwrap();
+            assert_eq!(response.status(), 404, "{path}");
+        }
+        for action in ["session", "logout", "rpc"] {
+            let response = server
+                .client
+                .post(format!("{origin}/v1/browser/{action}"))
+                .bearer_auth(&store.token)
+                .json(&json!({"method":"tracked_access"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 404, "{action}");
+            assert!(response.headers().get("set-cookie").is_none());
+        }
+        let health = server
+            .client
+            .get(format!("{origin}/v1/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), 200);
+        assert_eq!(server.rpc(None, "tracked_access", json!({})).await.0, 403);
+        assert_eq!(
+            server
+                .rpc(Some("invalid-fixture-token"), "tracked_access", json!({}))
+                .await
+                .0,
+            403
+        );
+        assert_eq!(
+            server
+                .rpc(Some(&store.token), "tracked_access", json!({}))
+                .await
+                .0,
+            200
         );
     }
-    let response = server
-        .client
-        .post(format!("{origin}/v1/browser/session"))
-        .send()
+    for enabled in [Some("true"), Some("1"), None] {
+        let server = store.start_mode(&["--private-read"], enabled).await;
+        let origin = server.url.strip_suffix("/v1/rpc").unwrap();
+        assert_eq!(
+            server
+                .client
+                .get(format!("{origin}/"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    let mut invalid = tokio::process::Command::new(env!("CARGO_BIN_EXE_skillstore-rust"));
+    invalid
+        .arg("--store")
+        .arg(&store.root)
+        .args(["serve", "--port", "0"])
+        .env("SOULSTEADS_WEB_UI", "invalid")
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(5), invalid.output())
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(response.status(), 404);
-    let (status, _) = server.rpc(None, "tracked_access", json!({})).await;
-    assert_eq!(status, 403);
-    let (status, _) = server
-        .rpc(Some(&store.token), "tracked_access", json!({}))
-        .await;
-    assert_eq!(status, 200);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("SOULSTEADS_WEB_UI must be true, false, 1, or 0"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("listening"));
 }
 
 impl Server {

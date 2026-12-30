@@ -172,6 +172,9 @@ def test_browser_routes_and_authentication():
             for path, content_type in [
                 ('/', 'text/html'),
                 ('/ui/app.js', 'text/javascript'),
+                ('/ui/library.js', 'text/javascript'),
+                ('/ui/agents.js', 'text/javascript'),
+                ('/ui/sync-issues.json', 'application/json'),
                 ('/ui/app.css', 'text/css'),
                 ('/ui/favicon.svg', 'image/svg+xml'),
             ]:
@@ -280,7 +283,7 @@ def test_shared_theme_assets_match_independent_public_pin():
 
     expected = {
         'platform-ui/theme.css': 'af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08',
-        'platform-ui/components.json': 'be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918',
+        'platform-ui/components.json': '43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a',
     }
     native = Path(__file__).resolve().parents[1] / 'rust/web_assets'
     if native.is_dir():
@@ -291,7 +294,7 @@ def test_shared_theme_assets_match_independent_public_pin():
         if native.is_dir():
             assert (native / name).read_bytes() == data
     pin = json.loads((web.ROOT / 'platform-ui/components.json').read_bytes())
-    assert pin['source_commit'] == '89cc9b9b4be956610146c7e3aaebe875b60cc197'
+    assert pin['source_commit'] == 'cf856c40882b6c1ef34a207733b09c1fd5e8143b'
     assert pin['components']['ui-theme']['bytes'] == 2187
     assert pin['components']['ui-theme']['file'] == 'theme.css'
 
@@ -329,8 +332,7 @@ def test_webkit_session_cookie_is_bound_to_direct_loopback(tmp_path):
             server.shutdown()
             worker.join()
 
-
-def test_api_only_hides_pages_and_browser_sessions(tmp_path):
+def test_api_only_disables_browser_surfaces_without_changing_registry_authority(tmp_path):
     store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
     token = registry.add_token(store.root, 'reviewer')
     with registry.make_server(store.root, require_token_for_read=True, quiet=True, web_ui=False) as server:
@@ -338,20 +340,62 @@ def test_api_only_hides_pages_and_browser_sessions(tmp_path):
         worker.start()
         conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
         try:
-            for path in ('/', '/ui/app.js'):
+            for path in web.ASSETS:
                 conn.request('GET', path)
                 response = conn.getresponse()
-                assert response.status == 404
+                assert response.status == 404, path
                 response.read()
-            conn.request('POST', '/v1/browser/session', '{}', {'Authorization': f'Bearer {token}'})
-            response = conn.getresponse()
-            assert response.status == 404
-            response.read()
-            conn.request('POST', '/v1/rpc', json.dumps({'method': 'tracked_access'}), {'Authorization': f'Bearer {token}'})
+            for action in ('session', 'logout', 'rpc'):
+                conn.request('POST', '/v1/browser/' + action, '{}', {'Authorization': f'Bearer {token}'})
+                response = conn.getresponse()
+                assert response.status == 404, action
+                assert response.getheader('Set-Cookie') is None
+                response.read()
+            conn.request('GET', '/v1/health')
             response = conn.getresponse()
             assert response.status == 200
-            assert json.loads(response.read())['result']['review'] is True
+            response.read()
+            for headers, expected in [
+                ({}, 403),
+                ({'Authorization': 'Bearer invalid-fixture-token'}, 403),
+                ({'Authorization': f'Bearer {token}'}, 200),
+            ]:
+                conn.request('POST', '/v1/rpc', json.dumps({'method': 'tracked_access'}), headers)
+                response = conn.getresponse()
+                assert response.status == expected
+                body = json.loads(response.read())
+                if expected == 200:
+                    assert body['result']['review'] is True
         finally:
             conn.close()
             server.shutdown()
             worker.join()
+
+
+@pytest.mark.parametrize('env, flag, expected', [
+    (None, False, True), ('true', False, True), ('1', False, True),
+    ('false', False, False), ('0', False, False), ('true', True, False),
+    ('invalid', True, False), ('invalid', False, None),
+])
+def test_api_only_cli_flag_and_environment(tmp_path, monkeypatch, env, flag, expected):
+    from skillstore import cli
+    from skillstore.errors import UsageError
+
+    root = LocalStore.init(tmp_path / 'registry', []).root
+    if env is None:
+        monkeypatch.delenv('SOULSTEADS_WEB_UI', raising=False)
+    else:
+        monkeypatch.setenv('SOULSTEADS_WEB_UI', env)
+    calls = []
+    monkeypatch.setattr(registry, 'serve', lambda *args, **kwargs: calls.append((args, kwargs)))
+    arguments = cli.parser().parse_args([
+        '--store', str(root), 'serve', '--port', '0', '--private-read',
+        *(['--no-web-ui'] if flag else []),
+    ])
+    if expected is None:
+        with pytest.raises(UsageError, match='SOULSTEADS_WEB_UI'):
+            cli.execute(arguments)
+        assert calls == []
+    else:
+        cli.execute(arguments)
+        assert calls == [((str(root), '127.0.0.1', 0, True), {'web_ui': expected})]

@@ -9,6 +9,13 @@ rust/*
 !rust/src/
 !rust/src/**
 !src/skillstore/web_assets/**
+!src/skillstore/sync_sql/*.sql
+!plugins/skillstore-sync/__init__.py
+!plugins/skillstore-sync/plugin.yaml
+!plugins/skillstore-sync/sync.py
+!integrations/openclaw/skillstore-sync/index.js
+!integrations/openclaw/skillstore-sync/openclaw.plugin.json
+!integrations/openclaw/skillstore-sync/package.json
 
 # Keep local credentials and Python artifacts out even under source directories.
 **/.env

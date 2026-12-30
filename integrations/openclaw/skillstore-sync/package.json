@@ -1,7 +1,7 @@
 {
   "name": "@soulsteads/openclaw-skillstore-sync",
-  "version": "0.1.0",
-  "description": "Save enrolled skill changes to a private Skillstore library.",
+  "version": "0.2.0",
+  "description": "Back up private skills and install approved catalog and group updates for one or more agents.",
   "type": "module",
   "openclaw": {
     "extensions": ["./index.js"]

@@ -6,6 +6,8 @@
   <title>Agent Skillstore · Soulsteads</title>
   <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
   <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/library.js" defer></script>
+  <script src="/ui/agents.js" defer></script>
   <script src="/ui/app.js" defer></script>
 </head>
 <body>
@@ -21,12 +23,13 @@
         <button data-section="catalog" aria-pressed="true"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3H10V10H3ZM14 3H21V10H14ZM3 14H10V21H3ZM14 14H21V21H14Z"/></svg> Global catalog</button>
         <button data-section="administration" aria-pressed="false" hidden><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6H21M3 12H21M3 18H21M8 4V8M16 10V14M10 16V20"/></svg> Catalog release review</button>
         <button data-section="tracked" aria-pressed="false" hidden><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 14 12 14T20 19V21"/></svg> Agent skills</button>
+        <button data-section="groups" aria-pressed="false" hidden><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="6" rx="2"/><rect x="2" y="16" width="6" height="6" rx="2"/><rect x="16" y="16" width="6" height="6" rx="2"/><path d="M12 8V12H5V16M12 12H19V16"/></svg> Sync groups</button>
         <button data-section="tracked-review" aria-pressed="false" hidden><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11V12A9 9 0 1 1 15 3.5M8 11 12 15 21 5"/></svg> Agent revision review</button>
         <button data-section="proposals" aria-pressed="false"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16 17 3 21 7 8 20 3 21ZM14 6 18 10"/></svg> Proposals</button>
         <button data-section="activity" aria-pressed="false"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12H7L10 4 14 20 17 12H22"/></svg> Activity</button>
         <button data-section="registry" aria-pressed="false"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4H21V10H3ZM3 14H21V20H3ZM7 7H8M7 17H8"/></svg> Registry</button>
       </nav>
-      <p class="rail-note">Discover, review, and manage agent skills.</p>
+      <div class="rail-note"><span class="suite-label">Access</span><strong id="access-label"></strong><span id="registry-origin"></span></div>
     </aside>
     <div class="workspace-shell">
       <header class="topbar">
@@ -34,26 +37,47 @@
           <div class="brand header-brand"><img class="mark" src="/ui/favicon.svg" width="36" height="36" alt=""><div><span class="suite-label">Soulsteads</span><strong>Agent Skillstore</strong></div></div>
           <div class="breadcrumb"><span>Registry</span><span aria-hidden="true">/</span><strong id="current-section">Global catalog</strong></div>
           <div class="topbar-actions"><a class="documentation-link" href="https://github.com/soulsteads/soulsteads-agent-skillstore/blob/main/docs/usage.md" rel="noreferrer">Documentation</a>
+          <button id="preferences" type="button" title="Display settings" aria-label="Display settings" aria-haspopup="dialog">
+            <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7H6M12 7H21M3 17H12M18 17H21"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>
+          </button>
           <button id="disconnect" type="button" hidden>Disconnect</button></div>
         </div>
       </header>
       <main id="workspace" class="workspace" tabindex="-1">
         <h1 class="workspace-heading">Agent Skillstore</h1>
         <section id="connect-panel" class="panel welcome">
-          <p class="eyebrow">SKILL REGISTRY</p>
-          <h1>Connect to your registry</h1>
-          <p>Browse skill releases, review submissions, and inspect activity. Your token is not saved.</p>
-          <div class="role-guide">
-            <p><strong>Agent access</strong> Use an agent token to submit and install skills.</p>
-            <p><strong>Reviewer access</strong> Use a reviewer token to approve catalog releases and agent revisions.</p>
+          <div class="login">
+            <p class="eyebrow">Skill registry</p>
+            <h1>Connect to your registry</h1>
+            <p id="connect-origin"></p>
+            <form id="connect">
+              <label for="token">Skillstore access token</label>
+              <input id="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="none" required>
+              <button id="submit" type="submit" disabled>Connect</button>
+            </form>
+            <p class="welcome-help">Your token stays out of browser storage. Disconnect to end this session.</p>
+            <div id="connect-feedback"></div>
+            <noscript><p>JavaScript is required to manage the registry.</p></noscript>
           </div>
-          <p class="welcome-help">Ask your registry operator if you do not know which token you hold.</p>
-          <form id="connect">
-            <label for="token">Skillstore access token</label>
-            <input id="token" type="password" autocomplete="off" required>
-            <button id="submit" type="submit" disabled>Connect</button>
-          </form>
-          <noscript><p>JavaScript is required to manage the registry.</p></noscript>
+          <div class="role-guide">
+            <svg class="login-graphic" viewBox="0 0 330 122" aria-hidden="true" fill="none" stroke-linejoin="round" stroke-linecap="round">
+              <g stroke="#709b9d" stroke-width="1.5" stroke-dasharray="4 5">
+                <path d="M52 34H87L114 61H213L239 34H280M52 92H87L114 61M213 61L239 92H280"/>
+              </g>
+              <g stroke="#a6f0d7" stroke-width="2" fill="#1d3c43">
+                <rect x="15" y="14" width="40" height="40" rx="11"/><rect x="15" y="72" width="40" height="40" rx="11"/>
+                <rect x="275" y="14" width="40" height="40" rx="11"/><rect x="275" y="72" width="40" height="40" rx="11"/>
+                <path d="M29 25H37L42 30V43H29ZM37 25V31H42M32 35H39M32 39H36M26 92L32 98L43 86M286 34L292 40L303 28M289 85H302V99H289ZM286 88V102H299"/>
+                <path d="M112 73L165 47L218 73V79L165 106L112 79Z" fill="#244740"/><path d="M112 58L165 32L218 58V64L165 91L112 64Z" fill="#315850"/>
+                <path d="M112 43L165 17L218 43V49L165 76L112 49Z" stroke="#ffabce" fill="#53354e"/>
+                <path d="M112 43L165 70L218 43M152 43L165 36L178 43L165 50Z" stroke="#ffabce"/>
+              </g>
+            </svg>
+            <h2>One registry for your agents</h2>
+            <p><strong>Agents</strong> Use an agent token to submit and install skills.</p>
+            <p><strong>Reviewers</strong> Use a reviewer token to approve catalog releases and agent revisions.</p>
+            <p><strong>Operators</strong> Manage private libraries, backup settings and sync groups with operator access.</p>
+          </div>
         </section>
 
         <div class="workspace-content">
@@ -67,6 +91,11 @@
     <div class="dialog-header"><h2 id="detail-title"></h2><button type="button" id="close">Close</button></div>
     <div id="detail-content"></div>
     <p id="detail-status" role="status"></p>
+  </dialog>
+  <dialog id="display" aria-labelledby="display-title">
+    <div class="dialog-header"><h2 id="display-title">Display settings</h2><button type="button" id="display-close">Close</button></div>
+    <p>Choose defaults for this browser. Only display preferences are saved here.</p>
+    <form id="display-form"></form>
   </dialog>
 </body>
 </html>

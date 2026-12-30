@@ -30,6 +30,24 @@ and inspect its write-ahead recovery separately. A registered target session
 blocks replacement until its real consumer has stopped and the registration is
 explicitly ended; it is a cooperating lock, not process discovery.
 
+## Multi-agent sync qualification
+
+Both source builds serve the same UI and accept the same local profile
+request. See [setup and recovery](automatic-skill-sync.md) and
+[the cross-runtime tests](../rust/README.md#check-both-reconciler-implementations).
+The tests use isolated profiles and loopback registries. Set
+`SKILLSTORE_TEST_HARNESS` and `SKILLSTORE_TEST_CLI` to absolute paths to
+current builds to run the generated Harness TOML through both executables.
+OpenClaw hook tests require Node.js.
+
+Keep `agent-library/` with the registry when testing a migration. Stop the
+old listener before switching. New builds share the optional group, review
+and last-report tables. Older services can lack these features. Keep the
+local `skillstore-sync` journal and installation receipts with the matching
+profile, and protect the separate token file. A report describes the last
+completed pass that reached the registry. For missing reports inspect the
+host and check the credential, owner, registry URL and journal binding.
+
 ## Native discovery
 
 These Linux checks use fresh profiles, reviewed synthetic skills, and no model
@@ -41,7 +59,7 @@ checker supports exact runtime pins with `--expect-version`.
 | --- | --- | --- |
 | Codex 0.170.0 | Project and OS user `.agents/skills` | App-server `skills/list`; the user-scope result must report `scope: user`. |
 | Claude Code 2.1.328 | Project and default user `.claude/skills` | SDK initialization catalog reports scope and description, not file path. |
-| Hermes (`ae2a81ccc00e9b7c06301523e5bb09608397149c`) | Explicit `HERMES_HOME/skills` | Native catalog and native file scanner; legacy in-tree layout could expose rollback snapshots, so use external state. |
+| Hermes (`ae2a81ccc00e`) | Explicit `HERMES_HOME/skills` | Native catalog and native file scanner; legacy in-tree layout could expose rollback snapshots, so use external state. |
 | OpenCode 2.3.2 | Project `.opencode/skills` and profile `$XDG_CONFIG_HOME/opencode/skills` | Native catalog via private loopback server, with visible and hidden controls. |
 | OpenClaw 2026.11.6 (06afb10) | Project and profile `skills` independently | `skills list --json` reports sources `openclaw-workspace` and `openclaw-managed`, not paths; checker verifies reported roots and visible/hidden controls. |
 | Pi 1.5.2 | Project `.agents/skills` and profile `skills` under explicit `PI_CODING_AGENT_DIR` | Offline `get_commands` RPC. |
@@ -123,7 +141,7 @@ below on the same reviewed commit on both Linux and macOS.
 
 For the synthetic tracked-Home proof, install this Skillstore checkout and install
 Soulsteads Home from the exact public checkout at
-`31d1fc26fe210d82fd414780a4aeae78efea185f` into the same disposable Python
+`31d1fc26fe21` into the same disposable Python
 environment. Manually verify that checkout with
 `git -C /path/to/soulsteads-home rev-parse HEAD` before installing; the script
 cannot verify which Home build is installed. `--home-revision` is an
@@ -132,7 +150,7 @@ provenance. Then run with an existing mode-0700 scratch directory:
 
 ```sh
 python3 -I -B scripts/qualify_home_lifecycle.py \
-  --home-revision 31d1fc26fe210d82fd414780a4aeae78efea185f \
+  --home-revision "$(git -C /path/to/soulsteads-home rev-parse HEAD)" \
   --scratch /private/scratch
 ```
 
