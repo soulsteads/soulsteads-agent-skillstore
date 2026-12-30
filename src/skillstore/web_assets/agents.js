@@ -503,17 +503,9 @@ function syncSetup(active, owner = '', last = null, group = null, resume = null)
   const registry = field(fields, 'Registry URL', 'url', true);
   registry.value = location.origin;
   const executable = field(fields, 'Skillstore executable', 'text', true);
-  executable.value = '/usr/local/bin/soulsteads-skillstore';
+  executable.placeholder = '/home/you/.soulsteads/bin/soulsteads-skillstore';
   const token = field(fields, 'Private token file path', 'text', true);
-  let defaultPath = '';
-  const updatePath = () => {
-    if (token.value !== defaultPath) return;
-    const id = agent.value.trim();
-    defaultPath = '/etc/skillstore/' + (validOwner(id) ? id : 'my-agent') + '.token';
-    token.value = defaultPath;
-  };
-  agent.addEventListener('input', updatePath);
-  updatePath();
+  token.placeholder = '/home/you/.soulsteads/skillstore/agent.token';
   const groups = field(fields, 'Group IDs, separated by commas', 'text');
   groups.placeholder = 'Optional';
   groups.value = group?.id || last?.groups.join(', ') || '';
@@ -592,6 +584,7 @@ function syncSetup(active, owner = '', last = null, group = null, resume = null)
   output?.addEventListener('change', setMode);
   setMode();
   view.append(el('p', 'Generate a configuration for the agent host. Enter paths only. No tokens or files are read here.'));
+  view.append(el('p', 'Enter the actual absolute executable path on the agent host (ordinary installations use ~/.soulsteads/bin) and an agent-owned private token file. Use that host’s home, not the registry host or browser location.', 'hint'));
   if (group) view.append(el('p', `Set up ${group.publisher} as publisher and ${group.agents.join(', ')} as ${group.agents.length === 1 ? 'recipient' : 'recipients'}. Generate one example per agent.`));
   form.append(fields, note);
   if (!resume && last?.selection) form.append(el('p', 'The last pass used a local skill list. Re-enter the names from the agent configuration to keep that restriction.', 'hint'));

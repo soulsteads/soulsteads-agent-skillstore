@@ -76,6 +76,63 @@ def click(scope, name):
     scope.get_by_role('button', name=name, exact=True).click()
 
 
+@pytest.mark.parametrize('client', ['python'] + (['rust'] if os.getenv('SKILLSTORE_SYNC_BINARY') else []))
+def test_generated_nonroot_manual_pass(workspace, page, tmp_path, client):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    _, url, users, auth = workspace
+    home = tmp_path / 'agent-home'
+    home.mkdir(mode=0o700)
+    suite = home / '.soulsteads'
+    suite.mkdir(mode=0o700)
+    bin_dir = suite / 'bin'
+    bin_dir.mkdir(mode=0o700)
+    executable = bin_dir / 'soulsteads-skillstore'
+    if client == 'rust':
+        shutil.copy2(os.environ['SKILLSTORE_SYNC_BINARY'], executable)
+    else:
+        source = Path(__file__).resolve().parents[1] / 'src'
+        executable.write_text(f'#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(source)!r})\n'
+                              'from skillstore.cli import main\nraise SystemExit(main())\n')
+    executable.chmod(0o700)
+    config_dir = suite / 'skillstore'
+    config_dir.mkdir(mode=0o700)
+    token = config_dir / 'harness.token'
+    token.write_text(auth['harness'] + '\n')
+    token.chmod(0o600)
+    profile = home / 'profile'
+    profile.mkdir(mode=0o700)
+    package.write_tree(example('local-guide', 'Private test instructions'), profile / 'skills/local-guide')
+
+    login(page, auth['admin'])
+    click(page, 'Agent skills')
+    page.get_by_label('Agent ID', exact=True).fill('harness')
+    click(page, 'Open library')
+    click(page, 'Set up sync')
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('Generate for').select_option('pass')
+    dialog.get_by_label('Agent runtime').select_option('hermes-profile')
+    for label, value in [('Registry URL', url), ('Agent profile directory', profile),
+                         ('Skillstore executable', executable), ('Private token file path', token)]:
+        dialog.get_by_label(label).fill(str(value))
+    click(dialog, 'Generate sync request')
+    request = json.loads(dialog.locator('.snippet pre').inner_text())
+    assert request['owner'] == 'harness' and request['executable'] == str(executable)
+    assert request['token_file'] == str(token)
+    assert auth['harness'] not in json.dumps(request)
+    result = subprocess.run([str(executable), 'auto-sync'], input=json.dumps(request),
+                            cwd=home, env={**os.environ, 'HOME': str(home)},
+                            text=True, capture_output=True, timeout=30)
+    assert auth['harness'] not in result.stdout + result.stderr
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['skills']['local-guide']['status'] == 'saved'
+    assert users['harness']('tracked_history', name='local-guide')[0]['revision'] == 1
+    assert not users['reviewer']('tracked_reviews')
+
+
 @pytest.mark.parametrize('width', [320, 1280])
 def test_directory_configuration_and_group_controls(workspace, page, width, reveal_sections):
     from playwright.sync_api import expect
@@ -100,6 +157,14 @@ def test_directory_configuration_and_group_controls(workspace, page, width, reve
     click(page, 'Set up sync')
     dialog = page.get_by_role('dialog')
     form = dialog.locator('form')
+    executable = form.get_by_label('Skillstore executable')
+    token_file = form.get_by_label('Private token file path')
+    expect(executable).to_have_value('')
+    expect(token_file).to_have_value('')
+    click(form, 'Generate configuration')
+    expect(dialog.locator('.snippet')).to_have_count(0)
+    executable.fill('/home/agent/.soulsteads/bin/soulsteads-skillstore')
+    token_file.fill('/home/agent/.soulsteads/skillstore/atlas.token')
     form.get_by_label('Registry URL').fill('http://example.org')
     click(form, 'Generate configuration')
     expect(form.get_by_role('alert')).to_contain_text('HTTPS')
@@ -136,7 +201,9 @@ def test_directory_configuration_and_group_controls(workspace, page, width, reve
             assert parsed['agent']['id'] == 'atlas'
             settings = parsed['skills']['sync']
             assert settings['root_index'] == 0
-        assert settings['registry'] == url.rstrip('/') and settings['token_file'].endswith('/atlas.token')
+        assert settings['registry'] == url.rstrip('/')
+        assert settings['token_file'] == '/home/agent/.soulsteads/skillstore/atlas.token'
+        assert settings['executable'] == '/home/agent/.soulsteads/bin/soulsteads-skillstore'
         policy = settings.get('profile_sync', settings)
         assert policy['backup'] and policy['catalog_updates'] and policy['groups'] == ['docs']
         assert policy['request_timeout_secs'] == 17

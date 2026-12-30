@@ -375,6 +375,8 @@ fn backup(
 #[serde(deny_unknown_fields)]
 struct Offer {
     group: String,
+    publisher: String,
+    generation: String,
     id: String,
     name: String,
     revision: u64,
@@ -420,10 +422,10 @@ fn exchange(sync: &Sync<'_>, groups: &[String], heads: &BTreeMap<String, u64>) -
                 .id
                 .strip_prefix("selected-")
                 .is_some_and(|id| hex_string(id, 32))
-            || !offer
-                .version
-                .strip_prefix(&format!("0.0.{}-sync.g", offer.revision))
-                .is_some_and(|generation| hex_string(generation, 32))
+            || crate::tracked_schema::owner_id(&offer.publisher).is_err()
+            || offer.publisher == sync.config.owner
+            || !hex_string(&offer.generation, 32)
+            || offer.version != format!("0.0.{}-sync.g{}", offer.revision, offer.generation)
         {
             return Err(INVALID);
         }
@@ -489,6 +491,26 @@ fn catalog_update(
     Ok(json!({"status":"updated", "version":version}))
 }
 
+fn group_source(receipt: &Value) -> Result<(&str, u64)> {
+    let origin = &receipt["provenance"];
+    let publisher = origin["publisher"]
+        .as_str()
+        .filter(|name| crate::tracked_schema::owner_id(name).is_ok())
+        .ok_or("assignment-source-unknown")?;
+    let generation = origin["generation"]
+        .as_str()
+        .filter(|value| hex_string(value, 32))
+        .ok_or("assignment-source-unknown")?;
+    let revision = origin["revision"]
+        .as_u64()
+        .filter(|value| (1..=MAX_REVISION).contains(value))
+        .ok_or("assignment-source-unknown")?;
+    if receipt["version"] != format!("0.0.{revision}-sync.g{generation}") {
+        return Err("assignment-source-unknown");
+    }
+    Ok((publisher, revision))
+}
+
 fn group_update(
     sync: &Sync<'_>,
     target: &Path,
@@ -505,17 +527,39 @@ fn group_update(
         {
             return Err("install-conflict");
         }
+        let (publisher, _) = group_source(previous)?;
+        if provenance["generation"] == offer.generation && publisher != offer.publisher {
+            return Err(INVALID);
+        }
         if provenance["id"] == offer.id {
-            if previous["version"] != offer.version || previous["digest"] != offer.digest {
+            if previous["version"] != offer.version
+                || previous["digest"] != offer.digest
+                || publisher != offer.publisher
+                || provenance["generation"] != offer.generation
+            {
                 return Err(INVALID);
             }
             return Ok(json!({"status":"unchanged"}));
         }
-        let prior = provenance["revision"].as_u64().ok_or(UNAVAILABLE)?;
-        if offer.revision < prior
-            || (offer.revision == prior && previous["digest"] != offer.digest)
-            || previously_installed(previous, &offer.version, &offer.digest)
-        {
+        let history = previous["history"].as_array().ok_or(UNAVAILABLE)?;
+        for record in std::iter::once(previous).chain(history.iter().map(|item| &item["receipt"])) {
+            let source = &record["provenance"];
+            if record["store"] != sync.registry.location()
+                || source["type"] != "assignment"
+                || source["group"] != offer.group
+                || source["recipient"] != sync.config.owner
+            {
+                continue;
+            }
+            let (retained_publisher, revision) = group_source(record)?;
+            if retained_publisher == offer.publisher
+                && (offer.revision < revision
+                    || (offer.revision == revision && record["digest"] != offer.digest))
+            {
+                return Err("rollback-held");
+            }
+        }
+        if previously_installed(previous, &offer.version, &offer.digest) {
             return Err("rollback-held");
         }
     }
@@ -536,6 +580,8 @@ fn group_update(
     receipt["provenance"]["group"] = json!(offer.group);
     receipt["provenance"]["recipient"] = json!(sync.config.owner);
     receipt["provenance"]["revision"] = json!(offer.revision);
+    receipt["provenance"]["publisher"] = json!(offer.publisher);
+    receipt["provenance"]["generation"] = json!(offer.generation);
     managed_install::sync_install(target, &offer.name, &files, receipt, previous)
         .map_err(|_| "install-conflict")?;
     Ok(json!({"status":"updated", "group":offer.group, "version":offer.version}))

@@ -164,7 +164,8 @@ def test_private_distribution_approval_exact_audience_and_generation(team):
         assert not reviewer('tracked_reviews')
         assert not author('list_skills', include_unreviewed=True)
         offer, = exchange('harness')['offers']
-        assert set(offer) == {'group', 'id', 'name', 'version', 'digest', 'revision'}
+        assert set(offer) == {'group', 'id', 'name', 'version', 'digest', 'revision', 'publisher', 'generation'}
+        assert offer['publisher'] == group['publisher'] and offer['generation'] == group['generation']
         assert offer['revision'] == min(2, revision)
         assert exchange('openclaw')['offers'] == [offer]
         confirmation = REPORT | dict(confirmed=[offer['id']])

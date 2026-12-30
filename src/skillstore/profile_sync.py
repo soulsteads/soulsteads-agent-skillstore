@@ -276,12 +276,16 @@ class ProfileClient(sync.Registry):
             raise SyncError(INVALID)
         seen = set()
         for offer in result["offers"]:
-            if (not isinstance(offer, dict) or offer.keys() != {"group", "id", "name", "revision", "digest", "version"}
+            if (not isinstance(offer, dict) or offer.keys() != {
+                    "group", "id", "name", "revision", "digest", "version", "publisher", "generation"}
                     or offer["group"] not in result["matched"] or not sync.valid_name(offer["name"])
                     or offer["name"] in seen or not sync.text_matches(sync.DIGEST, offer["digest"])
                     or not sync.valid_revision(offer["revision"]) or not offer["revision"]
                     or not sync.text_matches(re.compile("selected-[0-9a-f]{32}"), offer["id"])
-                    or not sync.text_matches(re.compile(r"0\.0\.%d-sync\.g[0-9a-f]{32}" % offer["revision"]), offer["version"])):
+                    or not sync.text_matches(sync.OWNER, offer["publisher"]) or not offer["publisher"][0].isalnum()
+                    or offer["publisher"] == self.owner
+                    or not sync.text_matches(re.compile(r"[0-9a-f]{32}"), offer["generation"])
+                    or offer["version"] != f'0.0.{offer["revision"]}-sync.g{offer["generation"]}'):
                 raise SyncError(INVALID)
             seen.add(offer["name"])
         return result
@@ -347,6 +351,18 @@ def _catalog_update(client, target, name, previous, pinned):
     return {"status": "updated", "version": version}
 
 
+def _group_source(receipt):
+    """A revision is comparable only within its independently named publisher."""
+    origin = receipt["provenance"]
+    publisher, generation, revision = (origin.get(key) for key in ("publisher", "generation", "revision"))
+    if (not sync.text_matches(sync.OWNER, publisher) or not publisher[0].isalnum()
+            or not sync.text_matches(re.compile(r"[0-9a-f]{32}"), generation)
+            or not sync.valid_revision(revision) or not revision
+            or receipt["version"] != f"0.0.{revision}-sync.g{generation}"):
+        raise SyncError("assignment-source-unknown")
+    return publisher, revision
+
+
 def _group_update(client, target, offer, previous, pinned):
     name, group = offer["name"], offer["group"]
     if previous:
@@ -354,13 +370,25 @@ def _group_update(client, target, offer, previous, pinned):
         if (previous["store"] != client.location or origin.get("type") != "assignment"
                 or origin.get("group") != group or origin.get("recipient") != client.owner):
             raise SyncError("install-conflict")
+        publisher, _ = _group_source(previous)
+        if origin["generation"] == offer["generation"] and publisher != offer["publisher"]:
+            raise SyncError(INVALID)
         if origin["id"] == offer["id"]:
-            if previous["version"] != offer["version"] or previous["digest"] != offer["digest"]:
+            if (previous["version"] != offer["version"] or previous["digest"] != offer["digest"]
+                    or publisher != offer["publisher"] or origin["generation"] != offer["generation"]):
                 raise SyncError(INVALID)
             return {"status": "unchanged"}
-        if (offer["revision"] < origin["revision"]
-                or (offer["revision"] == origin["revision"] and previous["digest"] != offer["digest"])
-                or _previously_installed(previous, offer["version"], offer["digest"])):
+        for record in [previous, *(item["receipt"] for item in previous["history"])]:
+            source = record["provenance"]
+            if (record["store"] != client.location or source.get("type") != "assignment"
+                    or source.get("group") != group or source.get("recipient") != client.owner):
+                continue
+            retained_publisher, revision = _group_source(record)
+            if (retained_publisher == offer["publisher"]
+                    and (offer["revision"] < revision or (offer["revision"] == revision
+                         and record["digest"] != offer["digest"]))):
+                raise SyncError("rollback-held")
+        if _previously_installed(previous, offer["version"], offer["digest"]):
             raise SyncError("rollback-held")
     if pinned:
         raise SyncError("session-active")
@@ -372,7 +400,8 @@ def _group_update(client, target, offer, previous, pinned):
         raise SyncError(INVALID)
     if offer not in client.exchange([group], {})["offers"]:
         raise SyncError("update-unconfirmed")
-    receipt["provenance"].update(group=group, recipient=client.owner, revision=offer["revision"])
+    receipt["provenance"].update(group=group, recipient=client.owner, revision=offer["revision"],
+                                 publisher=offer["publisher"], generation=offer["generation"])
     _commit_update(target, name, files, receipt, previous)
     return {"status": "updated", "group": group, "version": offer["version"]}
 

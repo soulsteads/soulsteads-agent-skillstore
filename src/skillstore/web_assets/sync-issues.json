@@ -9,6 +9,7 @@
   "unstable-file": {"title":"Files changed during backup","help":"Wait for the editor to finish, then retry."},
   "session-active": {"title":"Active session","help":"Finish sessions using the installed skills before updating them."},
   "install-conflict": {"title":"Install conflict","help":"Compare the local skill and its installation receipt. A conflicting local or managed copy is left untouched."},
+  "assignment-source-unknown": {"title":"Assignment source unknown","help":"Keep the existing local skill and history. Inspect its receipt and the current approved assignment before choosing an explicit manual recovery; do not rewrite the journal to bypass this check."},
   "rollback-held": {"title":"Rollback protected","help":"Review the installed version and history. Use a manual update to return to a previously installed release."},
   "uninstalled": {"title":"Uninstall protected","help":"An explicit uninstall stops automatic delivery for this name. You can still install an approved assignment manually."},
   "update-unconfirmed": {"title":"Update could not be verified","help":"Check registry connectivity and confirm that the release is still approved."},

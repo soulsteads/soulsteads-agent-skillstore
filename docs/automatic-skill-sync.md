@@ -16,7 +16,13 @@ this source revision. Earlier published builds can lack these commands.
    Give each independent library a stable, distinct agent ID, private profile,
    and token. The ID must match the actor on that agent token.
 3. Enter the registry URL as seen from the agent, absolute paths on its host,
-   and any local skill limits. Use HTTPS outside loopback. For a first backup,
+   and any local skill limits. Enter the actual executable path on that agent
+   host: ordinary installations use `~/.soulsteads/bin/soulsteads-skillstore`.
+   Expand the home directory to an absolute path, including on macOS. Keep
+   the token in that agent's private directory (for example under its own
+   `~/.soulsteads/skillstore/`); no system-wide directory is needed. The
+   examples below use illustrative Linux home directories; substitute your
+   actual host paths. Use HTTPS outside loopback. For a first backup,
    [preview the local files](#preview-a-backup-offline) first. Choose
    **Automatic sync on an agent** and **Generate configuration**. The page
    builds the examples locally. It never reads a credential file or writes
@@ -119,8 +125,8 @@ plugins:
         auto_sync: true
         registry: https://skills.example.org
         owner: atlas
-        executable: /usr/local/bin/soulsteads-skillstore
-        token_file: /etc/skillstore/atlas.token
+        executable: /home/atlas/.soulsteads/bin/soulsteads-skillstore
+        token_file: /home/atlas/.soulsteads/skillstore/atlas.token
         timeout_secs: 25
         interval_minutes: 60
         profile_sync:
@@ -160,16 +166,16 @@ one `profile` binding for its shared skills.
             {
               "agent": "editor", "scope": "workspace", "owner": "piper",
               "registry": "https://skills.example.org",
-              "token_file": "/etc/skillstore/piper.token",
-              "executable": "/usr/local/bin/soulsteads-skillstore",
+              "token_file": "/home/openclaw/.soulsteads/skillstore/piper.token",
+              "executable": "/home/openclaw/.soulsteads/bin/soulsteads-skillstore",
               "interval_minutes": 5, "timeout_secs": 25,
               "profile_sync": {"backup": true, "catalog_updates": true, "groups": ["docs"]}
             },
             {
               "agent": "research", "scope": "workspace", "owner": "robin",
               "registry": "https://skills.example.org",
-              "token_file": "/etc/skillstore/robin.token",
-              "executable": "/usr/local/bin/soulsteads-skillstore",
+              "token_file": "/home/openclaw/.soulsteads/skillstore/robin.token",
+              "executable": "/home/openclaw/.soulsteads/bin/soulsteads-skillstore",
               "profile_sync": {"backup": true, "include": ["research-notes"]}
             }
           ]
@@ -204,8 +210,8 @@ roots = ["/srv/scout/skills"]
 [skills.sync]
 root_index = 0
 registry = "https://skills.example.org"
-token_file = "/etc/skillstore/scout.token"
-executable = "/usr/local/bin/soulsteads-skillstore"
+token_file = "/home/scout/.soulsteads/skillstore/scout.token"
+executable = "/home/scout/.soulsteads/bin/soulsteads-skillstore"
 backup = true
 catalog_updates = true
 groups = ["docs"]
@@ -250,7 +256,14 @@ ordinary profile outside trusted launches, goal runs and tracked Agent Homes.
 Editing the publisher, recipients or skills creates a new group generation
 and closes outstanding reviews for the old generation. Deletion stops new
 delivery. Both preserve installed files and previously approved individual
-access. Never recycle an agent ID for an unrelated identity.
+access. Never recycle an agent ID for an unrelated identity. When the operator
+changes the publisher, the new publisher's revisions need fresh independent
+review. Recipients can adopt that approved revision even if its revision
+number is lower than the old publisher's; the numbers are independent.
+The receipt records its publisher and generation, and keeps earlier receipts
+for recovery. Rollback protection still compares revisions within the same
+publisher, including retained history. An ambiguous earlier receipt is held
+for explicit local recovery instead of guessing its publisher.
 
 Use these equivalent CLI operations with `SKILLSTORE_STORE` set to the
 registry URL and `SKILLSTORE_TOKEN` set from the operator's private file.

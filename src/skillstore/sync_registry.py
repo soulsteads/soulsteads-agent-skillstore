@@ -276,7 +276,8 @@ class SyncRegistry(AgentLibrary):
                     if _selected(db):
                         rows = db.execute(_OFFERS, (generation, group['publisher'], _encoded(group['agents']),
                                                     _encoded(group['skills'])))
-                        result['offers'].extend(dict(row, group=group['id']) for row in rows)
+                        result['offers'].extend(dict(row, group=group['id'], publisher=group['publisher'],
+                                                    generation=generation) for row in rows)
                 else:
                     continue
                 result['matched'].append(group['id'])

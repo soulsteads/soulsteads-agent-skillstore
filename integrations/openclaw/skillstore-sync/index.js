@@ -14,7 +14,7 @@ const WARN = new Set([
   "review-guard-unsupported",
   "discovery-directory-changed", "discovery-directory-unavailable", "discovery-directory-limit",
   "discovery-skill-limit", "discovery-path-mismatch", "ambiguous-source", "sensitive-content",
-  "session-active", "install-conflict", "update-unconfirmed", "local-edits", "rollback-held", "uninstalled",
+  "session-active", "install-conflict", "update-unconfirmed", "local-edits", "rollback-held", "uninstalled", "assignment-source-unknown",
 ]);
 
 function options(api, config, multiple) {

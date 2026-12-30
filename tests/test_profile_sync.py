@@ -444,6 +444,80 @@ def test_approved_group_round_trip(site):
     assert clients['reader'].list_skills() == []
 
 
+def test_approved_publisher_handoff_preserves_local_history_and_rollback(site):
+    _, admin, reviewer, requests, clients = site
+    base = dict(id='handoff', agents=['worker'], skills=['docs'])
+    group = admin('tracked_group_save', **base, publisher='author')
+    for request in requests.values():
+        request['profile_sync']['groups'] = ['handoff']
+    target = Path(requests['worker']['root']) / 'skills'
+    install = Installation(target)
+    local = target / 'docs/SKILL.md'
+
+    def release(owner, content):
+        skill(Path(requests[owner]['root']) / 'skills', 'docs', content)
+        assert sync(requests[owner])['summary']['pending'] == 1
+        ticket, = reviewer('tracked_reviews')
+        return ticket
+
+    def approve(ticket):
+        reviewer('tracked_decide_selected', id=ticket['id'], decision='approve', agents=ticket['agents'])
+
+    for content in ('author first', 'author second'):
+        ticket = release('author', content)
+        approve(ticket)
+        assert sync(requests['worker'])['skills']['docs']['status'] == 'updated'
+    original = local.read_bytes()
+    prior_approved = ticket
+    old_pending = release('author', 'author pending')
+    group2 = admin('tracked_group_save', **base, publisher='extra', expected_generation=group['generation'])
+    assert group2['generation'] != group['generation']
+    assert reviewer('tracked_reviews') == []
+    from skillstore.errors import Conflict
+    with pytest.raises(Conflict):
+        approve(old_pending)
+    # An existing individual grant remains readable, but its old group
+    # generation is no longer an eligible automatic offer.
+    assert clients['worker']._call('tracked_assigned_package', id=prior_approved['id'])['assigned']['id'] == prior_approved['id']
+    assert clients['worker']._call('tracked_sync_exchange', owner='worker', groups=['handoff'], heads={})['offers'] == []
+    replacement = release('extra', 'replacement first')
+    assert replacement['revision'] == 1
+    assert sync(requests['worker'])['skills'] == {}
+    assert local.read_bytes() == original
+    approve(replacement)
+    local.write_bytes(original + b'\nlocal work\n')
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'local-edits'
+    local.write_bytes(original)
+    active = install.session_begin('handoff')
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'session-active'
+    install.session_end(active['session'])
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'updated'
+    assert b'replacement first' in local.read_bytes()
+    current, = install.status()['installed']
+    assert current['provenance']['publisher'] == 'extra'
+    assert current['provenance']['generation'] == group2['generation']
+    assert current['history'][-1]['receipt']['provenance']['publisher'] == 'author'
+    assert current['history'][-1]['receipt']['provenance']['generation'] == group['generation']
+    status = admin('tracked_group_status', id='handoff', expected_generation=group2['generation'])
+    assert next(member for member in status['members'] if member['owner'] == 'worker')['confirmed'] == ['docs']
+    first_version = current['version']
+    # An ambiguous local receipt cannot silently claim a publisher, even for
+    # the exact same ticket. The fixture uses only a disposable local state.
+    journal = install.meta / 'state.json'
+    saved = journal.read_bytes()
+    ambiguous = json.loads(saved)
+    del ambiguous['installed']['docs']['provenance']['publisher']
+    journal.write_text(json.dumps(ambiguous))
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'assignment-source-unknown'
+    assert b'replacement first' in local.read_bytes()
+    journal.write_bytes(saved)
+    approve(release('extra', 'replacement second'))
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'updated'
+    install.rollback('docs', first_version)
+    assert sync(requests['worker'])['skills']['docs']['status'] == 'rollback-held'
+    assert b'replacement first' in local.read_bytes()
+
+
 def test_updates_only_approved_and_clean_with_recovery(site, tmp_path):
     store, _, _, requests, clients = site
     config = requests['reader']

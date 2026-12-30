@@ -22,7 +22,7 @@ _STATUSES = {
     "discovery-directory-changed", "discovery-directory-unavailable", "discovery-directory-limit",
     "discovery-skill-limit", "discovery-path-mismatch",
     "sensitive-content", "ambiguous-source", "session-active", "install-conflict",
-    "update-unconfirmed", "local-edits", "rollback-held", "uninstalled",
+    "update-unconfirmed", "local-edits", "rollback-held", "uninstalled", "assignment-source-unknown",
 }
 
 

@@ -613,6 +613,7 @@ fn exchange(tx: &Transaction<'_>, mut request: Exchange) -> Result<Value> {
                         "group":group.id, "id":row.get::<_,String>(0)?, "name":row.get::<_,String>(1)?,
                         "version":row.get::<_,String>(2)?, "digest":row.get::<_,String>(3)?,
                         "revision":row.get::<_,i64>(4)?,
+                        "publisher":group.publisher, "generation":group.generation,
                     }));
                 }
             }
