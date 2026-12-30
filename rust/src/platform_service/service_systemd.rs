@@ -74,7 +74,7 @@ fn router_preflight(executable: &Path, check: &str, start: &str) -> bool {
 
 // Accept the product renderers' literal user definitions. Avoid aliases,
 // additional units, command hooks, continuations and alternate executables.
-fn validate<'a>(
+pub(super) fn validate<'a>(
     content: &'a str,
     executable: &Path,
     home: &Path,
@@ -161,24 +161,33 @@ fn literal_arguments(command: &str, executable: &Path) -> io::Result<Vec<String>
     Ok(arguments)
 }
 
-fn user_path(target: &ServiceTarget, home: &Path) -> PathBuf {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
+pub(super) fn user_path(target: &ServiceTarget, home: &Path) -> PathBuf {
+    let config = config_home(home, env::var_os("XDG_CONFIG_HOME"));
     config.join("systemd/user").join(target.name())
+}
+
+fn config_home(home: &Path, directory: Option<std::ffi::OsString>) -> PathBuf {
+    directory
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"))
 }
 
 pub(super) fn installed_arguments(
     target: &ServiceTarget,
     executable: &Path,
+    select: impl FnOnce(&str) -> io::Result<PathBuf>,
 ) -> io::Result<Option<Vec<String>>> {
     let home = home()?;
     let path = user_path(target, &home);
     let Some(file) = Definition::open(&path, &path, executable, Action::Status)? else {
         return Ok(None);
     };
-    let command = validate(&file.content, executable, &home, target.name())?;
-    literal_arguments(command, executable).map(Some)
+    let selected = select(&file.content)?;
+    let command = validate(&file.content, &selected, &home, target.name())?;
+    let arguments = literal_arguments(command, &selected)?;
+    file.check()?;
+    Ok(Some(arguments))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -354,6 +363,7 @@ pub(super) fn control(
     executable: &Path,
     action: Action,
     json: bool,
+    select: impl FnOnce(&str) -> io::Result<PathBuf>,
 ) -> io::Result<String> {
     let home = home()?;
     let expected = user_path(&target, &home);
@@ -364,7 +374,9 @@ pub(super) fn control(
             report(&target, State::Unmanaged, false, false, json)
         });
     };
-    validate(&file.content, executable, &home, target.name())?;
+    let selected = select(&file.content)?;
+    validate(&file.content, &selected, &home, target.name())?;
+    file.check()?;
     let unit = Unit { target, file };
     let first = unit.inspect()?;
     if action == Action::Status {
@@ -416,6 +428,18 @@ mod tests {
     const UNIT: &str = "soulsteads-router.service";
     const EXEC: &str = "/home/me/my router";
     const CONFIG: &str = "/home/me/config $a 50%.yaml";
+
+    #[test]
+    fn empty_config_home_selects_the_same_user_directory_as_an_unset_value() {
+        let home = Path::new("/home/me");
+        let default = home.join(".config");
+        assert_eq!(config_home(home, None), default);
+        assert_eq!(config_home(home, Some("".into())), default);
+        for path in ["/home/me/custom config", "relative", " "] {
+            // Non-empty paths still go through the normal definition checks.
+            assert_eq!(config_home(home, Some(path.into())), Path::new(path));
+        }
+    }
 
     #[test]
     fn discovery_reads_only_literal_arguments_from_the_selected_product() {

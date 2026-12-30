@@ -1,12 +1,324 @@
-# Automatically save skill changes
+# Back up and update skills across agents
 
-The Skillstore Sync plugin saves enrolled skills from Hermes or OpenClaw to the
-agent's private Skillstore library. A save includes `SKILL.md` and the skill's
-supporting files. A separate per-skill setting sends the next changed revision
-to **Agent revision review** with the version you choose. A reviewer can inspect the
-exact revision and decide whether to release it.
+Current Python and Rust builds support the same registry, dashboard, plugin
+files and `auto-sync` request. Use the client, registry and host adapter from
+this source revision. Earlier published builds can lack these commands.
 
-**Choose the behavior separately.** Private sync saves enrolled skill bytes for the agent; a configured review version may additionally submit a pending revision. Review and publication remain independent from both actions.
+![The agent directory shows private revision counts, blocked work and recent reports for four example agents.](../assets/agent-directory.png)
+
+## Connect an agent
+
+1. On the registry host, [create the registry and reviewer](usage.md#shared-registries).
+   A human who manages several agents needs a [tracked operator token](usage.md#provision-the-intended-operator).
+   Keep a separate human reviewer for shared releases.
+2. Sign in as that operator. Open **Agent skills → Set up an agent**. Choose
+   Hermes, an OpenClaw workspace or profile, or Soulsteads Agent Harness.
+   Give each independent library a stable, distinct agent ID, private profile,
+   and token. The ID must match the actor on that agent token.
+3. Enter the registry URL as seen from the agent, absolute paths on its host,
+   and any local skill limits. Enter the actual executable path on that agent
+   host: ordinary installations use `~/.soulsteads/bin/soulsteads-skillstore`.
+   Expand the home directory to an absolute path, including on macOS. Keep
+   the token in that agent's private directory (for example under its own
+   `~/.soulsteads/skillstore/`); no system-wide directory is needed. The
+   examples below use illustrative Linux home directories; substitute your
+   actual host paths. Use HTTPS outside loopback. For a first backup,
+   [preview the local files](#preview-a-backup-offline) first. Choose
+   **Automatic sync on an agent** and **Generate configuration**. The page
+   builds the examples locally. It never reads a credential file or writes
+   an agent configuration.
+4. For a new agent, run the generated token command on the **registry host**
+   using the actual registry directory. Transfer the file privately to the
+   **agent host**. Use mode `0600` or `0400`, owned by the agent's OS account,
+   outside the skills tree and sync state. Never paste the bearer into YAML,
+   TOML, JSON, a registry URL, or a command argument.
+5. On the **agent host**, export the matching plugin, if needed, then merge
+   the settings into the existing profile. Keep existing plugins, agents,
+   roots, and permissions. Review the files eligible for backup before enabling
+   the integration. The first pass can save existing skills.
+6. Open **Agent skills → Open library → Refresh sync report**. Check entries
+   and revision history. Use **Why sync was blocked** to inspect issues.
+   For exact local results, choose **Set up sync → Generate for → One manual
+   sync pass**. Save its JSON privately on the agent host and run
+   `soulsteads-skillstore auto-sync < request.json`. This runs a real pass.
+
+### Preview a backup offline
+
+Under **Generate for**, select **Offline backup preview**. Supply the
+profile directory, the OpenClaw workspace if applicable and any include or
+exclude list. Generate the request and save it as `request.json` in a private
+directory on the agent host. Run this command there.
+
+```sh
+soulsteads-skillstore auto-sync --preview < request.json
+```
+
+The result lists local backup candidates with their file counts and sizes,
+blocked names with a reason, and a skipped count. Inspect the actual files
+for secrets before enabling backup. The preview checks package validity,
+permissions, known sensitive files and credential patterns. It does not
+read the token file or sync journal, write state, contact the registry,
+install updates or check for conflicts with older backups.
+
+The generated request also sets `"preview": true` so it stays offline if
+you forget the flag. You can use `--preview` on an ordinary manual profile
+request with backup enabled as well. Resume and named enrollment requests
+cannot be previewed.
+
+### Choose what an agent may sync
+
+| Local policy | Effect |
+| --- | --- |
+| `backup: true` | Save eligible new and changed skill directories as private revisions, including their supporting files. Local deletion and renaming preserve previous history. |
+| `catalog_updates: true` | Update clean managed catalog installs from this registry to newer, reviewed versions. Install the initial catalog version yourself. |
+| `groups: [docs]` | Join up to 16 configured groups as a publisher or recipient. A recipient can get a first installation and later updates after review. |
+| `include: [write-docs, release-check]` | Limit all three actions to the listed names. |
+| `exclude: [draft-tools]` | Leave these names under manual control for all three actions. |
+
+Set at least one of the first three options. Omitted switches are off.
+Use **one** of `include` or `exclude` with 1–128 distinct skill names, or omit
+both to select all eligible names. Names use lowercase letters and digits,
+with single hyphens between words, up to 64 characters. Filtering stops
+future local sync for that name. Existing revisions, review grants and files
+remain. Choose named enrollment below if a single skill should submit a
+particular catalog review version.
+
+### Set time limits for a busy registry
+
+**Registry request timeout in seconds** sets `request_timeout_secs` in
+`profile_sync` or Harness's `[skills.sync]`. It defaults to 10 seconds
+and accepts 1–60. **Sync timeout in seconds** sets `timeout_secs` for
+the whole host pass. It defaults to 25 seconds and accepts 1–300.
+A pass can make several registry requests. The host stops the helper at
+the overall limit even while a request is pending. The manual CLI uses
+the per-request setting without the host timer.
+
+If the final report times out, check the private history and rerun the
+same pass with the journal intact. A confirmed revision stays in history
+even if the client never received its report confirmation.
+
+### Hermes profile
+
+In the chosen profile, create an owned `plugins` directory if necessary.
+Run the installed CLI as the profile owner. The destination must be new.
+For an upgrade, export to a separate staging directory, compare the files
+and replace the old adapter while the host is stopped.
+
+```sh
+profile="${HERMES_HOME:-$HOME/.hermes}"
+mkdir -p "$profile/plugins"
+soulsteads-skillstore sync-plugin hermes "$profile/plugins/skillstore-sync"
+```
+
+Merge the following into `config.yaml`. `auto_sync: true` and `profile_sync`
+opt this profile into an initial pass at plugin registration. Hermes checks
+fresh sessions, settled successful `skill_manage` changes, completed curator
+runs and eligible idle periods. The interval defaults to 60 minutes and accepts
+60–1440 minutes. Hermes must support plugin idle tasks for that last check.
+
+```yaml
+plugins:
+  enabled: [skillstore-sync]
+  entries:
+    skillstore-sync:
+      settings:
+        auto_sync: true
+        registry: https://skills.example.org
+        owner: atlas
+        executable: /home/atlas/.soulsteads/bin/soulsteads-skillstore
+        token_file: /home/atlas/.soulsteads/skillstore/atlas.token
+        timeout_secs: 25
+        interval_minutes: 60
+        profile_sync:
+          backup: true
+          catalog_updates: true
+          request_timeout_secs: 10
+          groups: [docs]
+          exclude: [draft-tools]
+```
+
+### Multiple OpenClaw workspaces
+
+Run `soulsteads-skillstore sync-plugin openclaw /srv/agent/plugins/skillstore-sync`
+under an existing owned parent directory. Merge these entries into
+`openclaw.json` and reload the gateway. Match `agent` to an OpenClaw ID
+and `owner` to a registry agent. Set an explicit absolute workspace for each.
+A gateway accepts up to 32 bindings. Each needs a distinct agent ID, owner
+and non-overlapping skills tree. A shared OpenClaw state directory can use
+one `profile` binding for its shared skills.
+
+```json
+{
+  "agents": {
+    "list": [
+      {"id": "editor", "workspace": "/srv/agents/editor"},
+      {"id": "research", "workspace": "/srv/agents/research"}
+    ]
+  },
+  "plugins": {
+    "allow": ["skillstore-sync"],
+    "load": {"paths": ["/srv/agent/plugins/skillstore-sync"]},
+    "entries": {
+      "skillstore-sync": {
+        "enabled": true,
+        "config": {
+          "bindings": [
+            {
+              "agent": "editor", "scope": "workspace", "owner": "piper",
+              "registry": "https://skills.example.org",
+              "token_file": "/home/openclaw/.soulsteads/skillstore/piper.token",
+              "executable": "/home/openclaw/.soulsteads/bin/soulsteads-skillstore",
+              "interval_minutes": 5, "timeout_secs": 25,
+              "profile_sync": {"backup": true, "catalog_updates": true, "groups": ["docs"]}
+            },
+            {
+              "agent": "research", "scope": "workspace", "owner": "robin",
+              "registry": "https://skills.example.org",
+              "token_file": "/home/openclaw/.soulsteads/skillstore/robin.token",
+              "executable": "/home/openclaw/.soulsteads/bin/soulsteads-skillstore",
+              "profile_sync": {"backup": true, "include": ["research-notes"]}
+            }
+          ]
+        }
+      }
+    }
+  }
+}
+```
+
+The gateway checks at startup, fresh sessions, after successful edits and
+at an interval of 1–1440 minutes (default 1). It combines nearby edits into
+one pass. Each binding can set its own time limits. At most four background
+helpers run together per gateway. For a fresh session, the gateway runs
+that agent's queued check immediately or waits for its current pass. A
+helper's timeout starts when it launches. Stopping the gateway cancels
+queued and running checks.
+
+### Soulsteads Agent Harness
+
+Use a compatible Harness source build with a standalone profile. Merge into
+a trusted `agent.toml` and set the zero-based index of its `skills` directory.
+Harness invokes the installed CLI directly.
+
+```toml
+[agent]
+id = "scout"
+
+[skills]
+roots = ["/srv/scout/skills"]
+
+[skills.sync]
+root_index = 0
+registry = "https://skills.example.org"
+token_file = "/home/scout/.soulsteads/skillstore/scout.token"
+executable = "/home/scout/.soulsteads/bin/soulsteads-skillstore"
+backup = true
+catalog_updates = true
+groups = ["docs"]
+on_start = true
+required = false
+timeout_secs = 25
+request_timeout_secs = 10
+```
+
+Run `soulsteads-harness --config agent.toml skill-sync --check` to check the
+local setup without contacting the registry. Drop `--check` to sync now.
+`on_start` runs before new sessions discover skills. Resuming an existing
+session preserves its pins. `required = true` stops startup on sync failures
+or blocked work. `skills.approval = "deny"` disables sync. Keep credentials,
+skill state and executable outside writable tool workspaces. Use a dedicated
+ordinary profile outside trusted launches, goal runs and tracked Agent Homes.
+
+### Share a private skill with a group
+
+1. As the operator, open **Sync groups → Create sync group**. Choose a
+   registered publisher, 1–64 registered recipients and 1–32 skill names.
+   The registry allows 128 groups. Only one group can supply a particular
+   skill to a given recipient.
+2. Add the group ID to the publisher's local policy with backup enabled and
+   to each recipient's policy. Include the chosen skills in any local filters.
+   **Check setup and approvals** shows who last reported the group enabled,
+   the latest backed-up revision, the review state and the available revision.
+3. On the publisher's next pass each eligible private head opens a review for
+   exactly those recipients. An independent human uses **Agent revision review**
+   to inspect the package, confirm the audience and approve or reject it.
+4. Recipients pull the latest approved group revision on their next pass.
+   Pending and rejected revisions leave the last approved revision available.
+   Global publication requires a separate submission and approval.
+5. Choose **Refresh delivery status**. Expand the confirmation count for
+   each revision to see which recipients reported a clean installation
+   on their last pass. A new approval resets the count. An older report,
+   local exclusion, edit or uninstall can leave a recipient unconfirmed.
+   Check the report time and open the recipient's library for guidance.
+   Confirmation reflects the agent's report at that time. It cannot
+   establish what is currently running on a disconnected host.
+
+Editing the publisher, recipients or skills creates a new group generation
+and closes outstanding reviews for the old generation. Deletion stops new
+delivery. Both preserve installed files and previously approved individual
+access. Never recycle an agent ID for an unrelated identity. When the operator
+changes the publisher, the new publisher's revisions need fresh independent
+review. Recipients can adopt that approved revision even if its revision
+number is lower than the old publisher's; the numbers are independent.
+The receipt records its publisher and generation, and keeps earlier receipts
+for recovery. Rollback protection still compares revisions within the same
+publisher, including retained history. An ambiguous earlier receipt is held
+for explicit local recovery instead of guessing its publisher.
+
+Use these equivalent CLI operations with `SKILLSTORE_STORE` set to the
+registry URL and `SKILLSTORE_TOKEN` set from the operator's private file.
+Read `generation` from `tracked groups` before editing, inspecting or
+deleting a group. Supply the exact current value where shown. In the
+`group-status` result, each recipient's `confirmed` list names the group
+skills that match their latest approved revisions.
+
+```sh
+soulsteads-skillstore tracked agents
+soulsteads-skillstore tracked sync-status --owner atlas
+soulsteads-skillstore tracked group-save docs --publisher atlas --agents piper,scout --skills write-docs
+soulsteads-skillstore tracked groups
+soulsteads-skillstore tracked group-status docs --expected-generation "$generation"
+```
+
+To edit, repeat `group-save` with the full new definition and
+`--expected-generation "$generation"`. To stop delivery run
+`tracked group-delete docs --expected-generation "$generation"`.
+Use `tracked agents --after-owner ID` after a 200-row page. An agent may
+use `tracked sync-status` to read its own report.
+
+### What is saved and what stays local
+
+* Profile backup scans `<root>/skills`, up to eight path components,
+  8,192 entries and 1,024 skill names. Use one unique directory name
+  matching each `SKILL.md`. Keep unmarked third-party copies outside the
+  selection. Hermes bundled names, recognized Hub and ClawHub installs,
+  hidden directories and Skillstore-managed installs are skipped. Links,
+  duplicate names, unsafe files and invalid packages block affected work.
+* Use owned private directories and ordinary files. Credential checks are
+  limited. Review packages before enabling backup and keep secrets outside
+  the tree. A first pass adopts a matching private head. A differing head
+  blocks upload until the histories are reconciled.
+* The latest report stores runtime, enabled modes, group IDs, filter type,
+  counts, recognized issue codes and server time. For approved group
+  installations, the client also confirms the registry's assignment IDs.
+  Local file lists, skill filters, paths, per-skill errors and credentials
+  stay out of the report. Saved revisions
+  do include the submitted package. A missing or old report cannot establish
+  whether a host is running.
+* Local edits, conflicting installs and registered active sessions prevent
+  replacement. Rollback protects an earlier version from reapplying a release
+  already in local history. A newly reviewed version can still advance it.
+  Explicit group uninstall prevents automatic reinstallation. Manual
+  assignments remain under manual control. Keep the install receipts and
+  private journal. Disable the plugin or remove the local policy to pause.
+
+## Named enrollment and discovery
+
+Use these settings for an explicit starting revision, per-skill review
+versions, or enrollment of only newly authored children in one directory.
+Choose this mode separately from `profile_sync`. The portable `sync.py` supports
+these settings. Profile-wide backup and managed updates require the installed
+Python or Rust CLI.
 
 ## Prepare the registry and profile
 
@@ -282,15 +594,17 @@ as they were.
    `soulsteads-skillstore --store REGISTRY tracked get NAME REVISION ./restored.tar.gz`.
    The registry verifies the archive against its saved digest, and the
    resume operation independently checks every local skill file.
-3. Add the dashboard's `resume` object to a private request file with the
-   same profile, scope, root, state directory, registry, owner, executable,
-   token-file path and named or discovery settings used by the adapter.
-   Use the original enrollment revision in `skills`. Keep the request
-   outside the skills directory and set mode `0600`.
+3. With `profile_sync`, choose **Build profile resume request** in the
+   dashboard. Select the original runtime, profile, workspace if applicable,
+   registry, executable and token-file path. Only resume a skill still
+   selected for backup. With named enrollment or discovery, add the
+   dashboard's `resume` object to the original adapter request, keeping the
+   initial enrollment revision in `skills`. Save the JSON outside the skills
+   directory with mode `0600`.
 4. Run the profile's configured helper command with the request on stdin.
-   A native helper with resume support uses
+   The installed Python and Rust CLIs use
    `soulsteads-skillstore auto-sync < ./resume-request.json`.
-   The portable helper uses
+   The portable helper for named enrollment or discovery uses
    `python3 /path/to/skillstore-sync/sync.py < ./resume-request.json`.
    A `resumed` or `already-resumed` receipt permits normal editing again.
 
@@ -315,10 +629,13 @@ intact for these checks.
 A lifecycle adapter calls the configured command with one UTF-8 JSON object
 on standard input and reads one JSON receipt on standard output. The request
 contains `schema: 1`, `profile`, `scope`, `root`, `state_dir`, `registry`,
-`owner`, `token_file`, `executable`, and `skills`. Scope is
-`hermes-profile`, `openclaw-profile`, or `openclaw-workspace`. The state
-directory is `<profile>/skillstore-sync`, and skills are relative to the
-selected root's `skills/` directory. Paths are absolute except a skill's
+`owner`, `token_file`, `executable`, and either `profile_sync` or the
+named `skills` map with optional `discovery`. Scope is `hermes-profile`,
+`openclaw-profile`, `openclaw-workspace` or `harness-profile`. The root
+is the profile except for OpenClaw workspaces, where it is the configured
+workspace. The state directory is `<profile>/skillstore-sync`. The OpenClaw
+workspace adapter for `profile_sync` appends `/<owner>` to isolate journals.
+Skills are relative to the selected root's `skills/` directory. Paths are absolute except a skill's
 optional relative `path`. The token itself stays in the private credential
 file until the helper authenticates against the selected registry.
 
@@ -349,7 +666,11 @@ For example, use
 with a compatible native helper. The preparation receipt reports a status
 and, when ready, counts for preexisting and enrolled names.
 
-A successful invocation returns `{"skills":{"NAME":{"status":"saved","revision":1}}}`.
+A profile pass returns `summary`, `reported`, `skipped`, `groups` and a
+local `skills` map. Check `summary.blocked`, `summary.pending` and
+`reported` even after a zero exit. A concurrent pass may return only
+`{"status":"busy"}`. A successful named invocation can return
+`{"skills":{"NAME":{"status":"saved","revision":1}}}`.
 A submitted receipt adds the ticket ID and registry review status. The helper
 also returns per-skill statuses for skipped work, conflicts, and transient
 errors. Concurrent reconciliation returns `{"status":"busy"}`. Invalid

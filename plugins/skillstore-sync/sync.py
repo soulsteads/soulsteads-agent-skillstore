@@ -118,9 +118,37 @@ def registry_url(value):
     return urlunsplit((url.scheme, authority, url.path.rstrip("/"), "", ""))
 
 
-def parse_config(data):
+def profile_selects(policy, name):
+    if "include" in policy:
+        return name in policy["include"]
+    return name not in policy.get("exclude", ())
+
+
+def _valid_names(values, minimum, maximum):
+    return (isinstance(values, list) and minimum <= len(values) <= maximum
+            and all(valid_name(name) for name in values) and len(set(values)) == len(values))
+
+
+def parse_config(data, *, allow_profile=False):
+    if allow_profile and isinstance(data, dict) and "profile_sync" in data:
+        data = {"skills": {}, **data}
+        mode = data["profile_sync"]
+        if (not isinstance(mode, dict) or set(mode) - {
+                "backup", "catalog_updates", "groups", "include", "exclude", "request_timeout_secs"}
+                or ("request_timeout_secs" in mode and (type(mode["request_timeout_secs"]) is not int
+                                                        or not 1 <= mode["request_timeout_secs"] <= 60))
+                or any(type(mode.get(key, False)) is not bool for key in ("backup", "catalog_updates"))
+                or not _valid_names(mode.get("groups", []), 0, 16)
+                or ("include" in mode and "exclude" in mode)
+                or any(not _valid_names(mode[k], 1, 128) for k in ("include", "exclude") if k in mode)
+                or not any(mode.get(k) for k in ("backup", "catalog_updates", "groups"))
+                or "discovery" in data or data.get("skills") != {}
+                or ("resume" in data and not mode.get("backup")) or data.get("prepare")):
+            raise SyncError("invalid-config")
     required = {"schema", "profile", "scope", "root", "state_dir", "registry", "owner",
                 "token_file", "executable", "skills"}
+    if allow_profile and isinstance(data, dict) and "profile_sync" in data:
+        required.add("profile_sync")
     if (not isinstance(data, dict) or not required <= data.keys() <= required | {"discovery", "prepare", "resume"} or
             type(data["schema"]) is not int or data["schema"] != 1):
         raise SyncError("invalid-config")
@@ -128,12 +156,15 @@ def parse_config(data):
         absolute(data[key]) for key in ("profile", "root", "state_dir", "token_file", "executable")
     )
     scope = data["scope"]
-    if (scope not in ("hermes-profile", "openclaw-profile", "openclaw-workspace") or
+    if not text_matches(OWNER, data["owner"]) or not data["owner"][0].isalnum():
+        raise SyncError("invalid-config")
+    base = profile / "skillstore-sync"
+    if (scope not in ("hermes-profile", "openclaw-profile", "openclaw-workspace", "harness-profile") or
             (scope != "openclaw-workspace" and root != profile) or
-            state != profile / "skillstore-sync" or state.is_relative_to(root / "skills") or
+            (state != base and not (scope == "openclaw-workspace" and state == base / data["owner"])) or
+            state.is_relative_to(root / "skills") or (root / "skills").is_relative_to(state) or
             token.is_relative_to(root / "skills") or token.is_relative_to(state) or
-            executable.is_relative_to(root / "skills") or executable.is_relative_to(state) or
-            not text_matches(OWNER, data["owner"])):
+            executable.is_relative_to(root / "skills") or executable.is_relative_to(state)):
         raise SyncError("invalid-config")
     discovery = data.get("discovery")
     prepare = data.get("prepare", False)
@@ -148,11 +179,13 @@ def parse_config(data):
         if (prepare or not isinstance(resume, dict) or
                 resume.keys() != {"name", "previous_revision", "source_revision", "revision", "digest"} or
                 not valid_name(resume["name"]) or not text_matches(DIGEST, resume["digest"]) or
+                ("profile_sync" in data and not profile_selects(data["profile_sync"], resume["name"])) or
                 not all(valid_revision(resume[key]) for key in ("previous_revision", "source_revision", "revision")) or
                 not 0 < resume["source_revision"] < resume["previous_revision"] == resume["revision"] - 1):
             raise SyncError("invalid-config")
     skills = data["skills"]
-    if not isinstance(skills, dict) or len(skills) > MAX_SKILLS or (not skills and discovery is None):
+    if (not isinstance(skills, dict) or len(skills) > MAX_SKILLS
+            or (not skills and discovery is None and "profile_sync" not in data)):
         raise SyncError("invalid-config")
     for name, policy in skills.items():
         if not valid_name(name) or not isinstance(policy, dict):
@@ -182,10 +215,12 @@ def open_directory(path):
         os.close(fd)
 
 
-def short_read(directory, name, limit, *, private=False):
+def short_read(directory, name, limit, *, private=False, profile=None):
     fd = os.open(name, READ_FILE, dir_fd=directory)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(fd)
+        if profile is not None and not profile.safe_file(before):
+            raise SyncError("unsafe-file")
         if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit or
                 (private and (before.st_uid != os.geteuid() or stat.S_IMODE(before.st_mode) not in (0o400, 0o600)))):
             raise SyncError("unsafe-file")
@@ -202,7 +237,7 @@ def file_stamp(info):
 
 
 @contextmanager
-def locked_state(path, *, create=True):
+def private_directory(path, *, create=True):
     with open_directory(path.parent) as parent:
         if create:
             try:
@@ -219,13 +254,19 @@ def locked_state(path, *, create=True):
             info = os.fstat(fd)
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
                 raise SyncError("unsafe-state")
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise SyncError("busy") from None
             yield fd
         finally:
             os.close(fd)
+
+
+@contextmanager
+def locked_state(path, *, create=True):
+    with private_directory(path, create=create) as fd:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SyncError("busy") from None
+        yield fd
 
 
 def persist(directory, state):
@@ -421,6 +462,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class Registry:
+    request_timeout = 4
+
     def __init__(self, config):
         path = config["token_file"]
         with open_directory(path.parent) as directory:
@@ -449,11 +492,14 @@ class Registry:
         self.opener = build_opener(*handlers)
 
     def call(self, method, **params):
-        body = json.dumps({"method": "tracked_" + method, "params": params}).encode()
+        limit = MAX_HISTORY_RESPONSE if method in ("history", "list") else MAX_METADATA
+        return self.request("tracked_" + method, limit, **params)
+
+    def request(self, rpc, limit, **params):
+        body = json.dumps({"method": rpc, "params": params}).encode()
         request = Request(self.url, body, self.headers)
-        limit = MAX_HISTORY_RESPONSE if method == "history" else MAX_METADATA
         try:
-            with self.opener.open(request, timeout=4) as response:
+            with self.opener.open(request, timeout=self.request_timeout) as response:
                 data = response.read(limit + 1)
             if len(data) > limit:
                 raise SyncError("invalid-registry-receipt")
@@ -464,7 +510,7 @@ class Registry:
                 409: "conflict", 422: "validation-rejected",
             }.get(exc.code, "registry-unavailable")
             with exc:
-                if method == "submit" and params.get("guard_version") is True and exc.code in (400, 409):
+                if rpc == "tracked_submit" and params.get("guard_version") is True and exc.code in (400, 409):
                     try:
                         error = json.loads(exc.read(4097))
                     except (HTTPException, OSError, ValueError):
@@ -556,12 +602,12 @@ def hermes_hub_install(config, relative):
     return False
 
 
-def skill_parent(config, relative):
+def skill_parent(config, relative, *, installed=managed_install):
     if hermes_hub_install(config, relative):
         raise SyncError("managed-install")
     directory = config["root"] / "skills"
     for part in relative.split("/"):
-        if managed_install(config, directory, part):
+        if installed(config, directory, part):
             raise SyncError("managed-install")
         directory /= part
         try:
@@ -577,13 +623,16 @@ def skill_parent(config, relative):
     return directory.parent
 
 
-def capture(target, name):
+def capture(target, name, *, profile=None):
     files = {}
     total = entries = 0
 
     def collect(directory, prefix, depth):
         nonlocal total, entries
-        before = file_stamp(os.fstat(directory))
+        info = os.fstat(directory)
+        if profile is not None and not profile.safe_file(info):
+            raise SyncError("unsafe-file")
+        before = file_stamp(info)
         if depth > 32:
             raise SyncError("invalid-skill")
         with os.scandir(directory) as listing:
@@ -602,7 +651,7 @@ def capture(target, name):
                     finally:
                         os.close(child)
                 else:
-                    content, executable = short_read(directory, item.name, MAX_FILE)
+                    content, executable = short_read(directory, item.name, MAX_FILE, profile=profile)
                     if item.name.endswith(".pyc"):
                         continue
                     total += len(content)
@@ -734,13 +783,13 @@ def submit_review(entry, registry, name, commit, version, intent):
             "review_status": ticket["status"]}
 
 
-def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, discovery=None):
+def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, discovery=None, *, profile=None):
     if policy["expected_revision"] != entry["initial_revision"]:
         raise SyncError("baseline-changed")
     reviewed = reconcile_review(entry, policy, registry, name, commit)
     if reviewed is not None and reviewed["status"] == "submitted":
         return reviewed
-    history = registry.history(name)
+    history = registry.history(name) if profile is None else profile.history(name)
     head = history[0] if history else None
     head_revision = head["revision"] if head else 0
     pending = entry["save"]
@@ -764,9 +813,14 @@ def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, dis
             (head and entry["digest"] is not None and head["digest"] != entry["digest"])):
         raise SyncError("remote-drift")
     relative = policy.get("path", name)
-    target = skill_parent(config, relative)
-    files = capture(target, name)
+    installed = managed_install if profile is None else profile.installed
+    target = skill_parent(config, relative, installed=installed)
+    files = capture(target, name, profile=profile)
+    if profile is not None:
+        profile.check_backup(relative, files)
     digest = digest_files(files)
+    if profile is not None and entry["digest"] is None and head and head["digest"] != digest:
+        raise SyncError("remote-drift")
     if head and digest == head["digest"]:
         if entry["digest"] is None:
             entry["digest"] = digest
@@ -777,8 +831,9 @@ def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, dis
     intent = next((candidate for candidate in candidates if candidate["digest"] == digest), None)
     if intent is None and len(candidates) >= MAX_SAVE_CANDIDATES:
         raise SyncError("save-candidates-limit")
-    bundle = validate_and_pack(config, name, files, state_fd)
-    skill_parent(config, relative)
+    bundle = (validate_and_pack(config, name, files, state_fd) if profile is None
+              else profile.validate_and_pack(name, files))
+    skill_parent(config, relative, installed=installed)
     if discovery is not None:
         verify_discovery_directory(config, discovery)
     if intent is None:
@@ -821,7 +876,7 @@ def reconcile_skill(config, registry, name, policy, entry, commit, state_fd, dis
     return {**(reviewed or {"status": "saved"}), "revision": intent["revision"]}
 
 
-def resume_skill(config, state, commit, state_fd):
+def resume_skill(config, state, commit, state_fd, *, profile=None):
     requested = config["resume"]
     name, digest = requested["name"], requested["digest"]
     source_revision, previous = requested["source_revision"], requested["previous_revision"]
@@ -832,6 +887,8 @@ def resume_skill(config, state, commit, state_fd):
     ledger = state.get("discovery")
     discovered = ledger is not None and name in ledger["enrolled"]
     policy = config["skills"].get(name)
+    if profile is not None:
+        policy = {"expected_revision": entry["initial_revision"], "path": profile.resume_path(name, ledger)}
     if policy is None:
         if not discovered or "discovery" not in config:
             raise SyncError("resume-not-enrolled")
@@ -848,7 +905,7 @@ def resume_skill(config, state, commit, state_fd):
     already_resumed = entry["revision"] == revision and entry["digest"] == digest
     if not already_resumed and (entry["revision"] != previous or entry["digest"] is None):
         raise SyncError("resume-journal-mismatch")
-    registry = Registry(config)
+    registry = Registry(config) if profile is None else profile
     registry.require_agent()
     history = registry.history(name)
     if not history or history[0]["revision"] != revision or history[0]["digest"] != digest:
@@ -866,17 +923,24 @@ def resume_skill(config, state, commit, state_fd):
         candidates = [entry["save"], *entry.get("save_alternates", [])]
         if any(intent["revision"] != revision or intent["digest"] == digest for intent in candidates):
             raise SyncError("resume-unresolved-work")
-    target = skill_parent(config, relative)
-    files = capture(target, name)
+    installed = managed_install if profile is None else profile.installed
+    target = skill_parent(config, relative, installed=installed)
+    files = capture(target, name, profile=profile)
     if digest_files(files) != digest:
         raise SyncError("resume-local-mismatch")
-    validate_snapshot(config, name, files, state_fd)
+    if profile is None:
+        validate_snapshot(config, name, files, state_fd)
+    else:
+        profile.check_backup(relative, files)
+        profile.validate_and_pack(name, files)
     head = registry.history(name)
     if not head or head[0] != history[0]:
         raise SyncError("resume-head-mismatch")
     if discovered:
         verify_discovery_directory(config, ledger)
-    if digest_files(capture(skill_parent(config, relative), name)) != digest:
+    if profile is not None and profile.resume_path(name, ledger) != relative:
+        raise SyncError("resume-local-mismatch")
+    if digest_files(capture(skill_parent(config, relative, installed=installed), name, profile=profile)) != digest:
         raise SyncError("resume-local-mismatch")
     if not already_resumed:
         # The verified restore now occupies the CAS revision of every pending save.
@@ -887,7 +951,11 @@ def resume_skill(config, state, commit, state_fd):
                        "name": name, "revision": revision, "digest": digest}}
 
 
-def run(config):
+def run(config, *, profile_handler=None):
+    base = config["profile"] / "skillstore-sync"
+    if config["state_dir"] != base:
+        with private_directory(base, create="resume" not in config):
+            pass
     with locked_state(config["state_dir"], create="resume" not in config) as state_fd:
         state = load_state(state_fd, config)
 
@@ -899,9 +967,14 @@ def run(config):
                 status = str(error) if isinstance(error, SyncError) else "local-check-failed"
                 raise JournalWriteError(status) from None
 
+        if "resume" not in config:
+            clear_interrupted_files(state_fd)
+        if "profile_sync" in config:
+            if profile_handler is None:
+                raise SyncError("invalid-config")
+            return profile_handler(config, state, commit, state_fd)
         if "resume" in config:
             return resume_skill(config, state, commit, state_fd)
-        clear_interrupted_files(state_fd)
         result = {}
         discovered_names = []
         if "discovery" in config:

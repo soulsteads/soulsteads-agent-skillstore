@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
-    name: String,
+    pub(super) name: String,
     previous_revision: u64,
     source_revision: u64,
     revision: u64,
@@ -47,6 +47,17 @@ pub(super) fn run(
         Some(policy) => {
             relative = policy.path.clone().unwrap_or_else(|| name.to_owned());
             policy.expected_revision
+        }
+        None if config.profile_sync.is_some() => {
+            if state
+                .discovery
+                .as_ref()
+                .is_some_and(|ledger| ledger.baseline.iter().any(|entry| entry == name))
+            {
+                return Err("discovery-baseline");
+            }
+            relative = super::profile::resume_path(config, name)?;
+            entry.initial_revision
         }
         None if config.discovery.is_some() && discovered.is_some() => {
             relative = discovered.unwrap().enrollment_path(name);
@@ -111,9 +122,12 @@ pub(super) fn run(
     let root = config.root.join("skills");
     let hermes = config.scope == "hermes-profile";
     let path = check_source(&root, &relative, hermes)?;
-    let tree = capture(&path)?;
+    let tree = capture(&path, config)?;
     if package::tree_digest(&tree) != request.digest {
         return Err("resume-local-mismatch");
+    }
+    if config.profile_sync.is_some() {
+        super::profile::check_backup(Some(&client), &relative, &tree)?;
     }
     validate_snapshot(&tree, name)?;
     if history(&client, owner, name, None)?.first() != Some(head) {
@@ -122,8 +136,11 @@ pub(super) fn run(
     if let Some(ledger) = discovered {
         discovery::verify(&config.root, config.discovery.as_ref(), ledger)?;
     }
+    if config.profile_sync.is_some() && super::profile::resume_path(config, name)? != relative {
+        return Err("resume-local-mismatch");
+    }
     let path = check_source(&root, &relative, hermes)?;
-    if package::tree_digest(&capture(&path)?) != request.digest {
+    if package::tree_digest(&capture(&path, config)?) != request.digest {
         return Err("resume-local-mismatch");
     }
     if !already {

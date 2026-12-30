@@ -23,7 +23,7 @@ COMPONENTS = {
     "python-json-pairs": "platform_json_pairs.py",
     "python-debian-version": "platform_debian_version.py",
 }
-WEB_ASSETS = ("app.css", "app.js", "favicon.svg", "index.html")
+WEB_ASSETS = ("app.css", "app.js", "library.js", "agents.js", "sync-issues.json", "favicon.svg", "index.html")
 MAX_BYTES = 1024 * 1024
 
 
@@ -86,7 +86,7 @@ def verify_theme_source(pin_bytes, root=ROOT):
     names = ("platform-ui/components.json", "platform-ui/theme.css")
     payloads = {name: source_bytes(directory / name) for name in names}
     check(hashlib.sha256(payloads[names[0]]).hexdigest() ==
-          "be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918")
+          "43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a")
     manifest = json.loads(payloads[names[0]])
     pin = json.loads(pin_bytes)
     theme = payloads[names[1]]
@@ -99,14 +99,45 @@ def verify_theme_source(pin_bytes, root=ROOT):
     return {**payloads, **{name: source_bytes(directory / name) for name in WEB_ASSETS}}
 
 
+def sync_queries(root=ROOT):
+    directory = root / SOURCE_PACKAGE / "sync_sql"
+    names = ("confirmations.sql", "directory.sql", "offers.sql", "progress.sql", "schema.sql", "withdraw.sql")
+    check(directory.is_dir() and not directory.is_symlink()
+          and {entry.name for entry in directory.iterdir()} == set(names))
+    return {name: source_bytes(directory / name) for name in names}
+
+
+def plugin_paths(prefix):
+    if prefix == WHEEL_PACKAGE:
+        return (f"{prefix}/hermes_plugins/skillstore-sync", f"{prefix}/openclaw_plugins/skillstore-sync")
+    return ("plugins/skillstore-sync", "integrations/openclaw/skillstore-sync")
+
+
+def sync_plugins(prefix, root=ROOT):
+    files = {}
+    for source, target, names in zip(
+        plugin_paths(SOURCE_PACKAGE), plugin_paths(prefix),
+        (("__init__.py", "plugin.yaml", "sync.py"), ("index.js", "openclaw.plugin.json", "package.json")),
+    ):
+        folder = root / source
+        check(folder.is_dir() and not folder.is_symlink())
+        for name in names:
+            files[f"{target}/{name}"] = source_bytes(folder / name)
+    return files
+
+
 def expected_package(prefix, payloads, theme):
     return {**{f"{prefix}/_platform/{name}": data for name, data in payloads.items()},
-            **{f"{prefix}/web_assets/{name}": data for name, data in theme.items()}}
+            **{f"{prefix}/web_assets/{name}": data for name, data in theme.items()},
+            **{f"{prefix}/sync_sql/{name}": data for name, data in sync_queries().items()},
+            **sync_plugins(prefix)}
 
 
 def is_component_member(name, prefix):
     return (name.startswith(f"{prefix}/_platform/")
-            or name.startswith(f"{prefix}/web_assets/"))
+            or name.startswith(f"{prefix}/web_assets/")
+            or name.startswith(f"{prefix}/sync_sql/")
+            or any(name.startswith(folder + "/") for folder in plugin_paths(prefix)))
 
 
 def verify_wheel(path, payloads, theme):
@@ -150,6 +181,8 @@ def main():
     try:
         payloads, pin = verify_source()
         theme = verify_theme_source(pin)
+        sync_queries()
+        sync_plugins(SOURCE_PACKAGE)
         if args.wheel is not None:
             verify_wheel(args.wheel, payloads, theme)
         if args.sdist is not None:

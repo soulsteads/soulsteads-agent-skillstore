@@ -198,7 +198,7 @@ pub struct Submission {
 }
 
 pub struct TrackedLibrary {
-    db: Option<Connection>,
+    pub(crate) db: Option<Connection>,
 }
 
 fn private(

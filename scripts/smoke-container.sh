@@ -11,5 +11,10 @@ run() {
   "$engine" run --rm --network none --mount "type=volume,source=$volume,target=/data" "$@"
 }
 run --entrypoint sh "$image" -ec 'test "$(id -u)" -eq 10001 && test -w /data'
+run "$image" sync-plugin hermes /data/hermes-plugin >/dev/null
+run "$image" sync-plugin openclaw /data/openclaw-plugin >/dev/null
+run --entrypoint sh "$image" -ec '
+    test -s /data/hermes-plugin/sync.py && test -s /data/hermes-plugin/plugin.yaml &&
+    test -s /data/openclaw-plugin/index.js && test -s /data/openclaw-plugin/openclaw.plugin.json'
 run "$image" init /data/registry --reviewer fixture-reviewer
 run "$image" verify | python3 -c 'import json, sys; assert json.load(sys.stdin)["ok"]'

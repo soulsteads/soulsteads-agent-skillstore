@@ -205,6 +205,8 @@ def native_transports_parity(driver: Path) -> None:
                     assert response.headers["Cache-Control"] == "no-store"
                     assert json.load(response)["store_id"] == local.config()["store_id"]
                 for route, name in (("/", "index.html"), ("/ui/app.css", "app.css"),
+                                    ("/ui/library.js", "library.js"), ("/ui/agents.js", "agents.js"),
+                                    ("/ui/sync-issues.json", "sync-issues.json"),
                                     ("/ui/app.js", "app.js"), ("/ui/favicon.svg", "favicon.svg")):
                     with urllib.request.urlopen(url + route, timeout=5) as response:
                         assert response.headers["X-Content-Type-Options"] == "nosniff"

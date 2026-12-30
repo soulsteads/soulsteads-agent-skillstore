@@ -1,17 +1,6 @@
 name: Skillstore release channels
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-    paths:
-      - 'rust/Cargo.lock'
-      - 'rust/Cargo.toml'
-      - 'rust-toolchain'
-      - 'rust-toolchain.toml'
-      - 'rust/rust-toolchain'
-      - 'rust/rust-toolchain.toml'
-      - '.github/workflows/release-channels.yml'
   workflow_dispatch:
     inputs:
       channel:
@@ -39,7 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
-        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust","native"]' || github.event_name == 'push' && '["rust","native"]' || format('["{0}"]', inputs.channel)) }}
+        channel: ["${{ inputs.channel }}"]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -64,7 +53,7 @@ jobs:
           key: release-native-${{ matrix.runner }}
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify the selected tag
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -138,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust","native"]' || format('["{0}"]', inputs.channel)) }}
+        channel: ["${{ inputs.channel }}"]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -177,7 +166,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
-        channel: ${{ fromJSON(github.event_name == 'pull_request' && '["stable","rust","native"]' || format('["{0}"]', inputs.channel)) }}
+        channel: ["${{ inputs.channel }}"]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

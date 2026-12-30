@@ -74,6 +74,8 @@ pub mod tracked_publication;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod tracked_schema;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod tracked_sync;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod tracked_write;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod tracking;

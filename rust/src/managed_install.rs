@@ -933,7 +933,7 @@ fn verified_package(
 
 // Selected decisions are immutable. The registry sends the recipient-visible
 // receipt and the exact approved bytes together from one read snapshot.
-fn assigned_package(
+pub(crate) fn assigned_package(
     remote: &crate::remote_client::RemoteClient,
     name: &str,
     id: &str,
@@ -991,7 +991,19 @@ pub fn install_remote(
     name: &str,
     version: Option<&str>,
 ) -> Result<Value, ManagedError> {
+    let (receipt, tree) = reviewed_package(remote, name, version)?;
+    commit_package(target, name, &tree, receipt)
+}
+
+pub(crate) fn reviewed_package(
+    remote: &crate::remote_client::RemoteClient,
+    name: &str,
+    version: Option<&str>,
+) -> Result<(Value, Tree), ManagedError> {
     let (release, tree) = remote_package(remote, name, version)?;
+    if version.is_some_and(|requested| release["version"] != requested) {
+        return Err(refuse("registry returned a different version"));
+    }
     let version = release["version"]
         .as_str()
         .ok_or_else(|| refuse("release version is missing"))?;
@@ -1005,7 +1017,41 @@ pub fn install_remote(
     }
     let receipt = json!({"name": name, "version": version, "digest": release["digest"],
         "store": remote.location(), "provenance": release["provenance"], "review": release["review"]});
-    commit_package(target, name, &tree, receipt)
+    Ok((receipt, tree))
+}
+
+/// A background download can race a manual change, uninstall or new session.
+/// Compare the whole receipt (including rollback history) while holding the
+/// target lock. Never resurrect a deliberately uninstalled skill.
+pub(crate) fn sync_install(
+    target: &Path,
+    name: &str,
+    files: &Tree,
+    receipt: Value,
+    expected: Option<&Value>,
+) -> Result<(), ManagedError> {
+    let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
+    let guard = layout
+        .lock(true)
+        .map_err(ManagedError::Layout)?
+        .ok_or_else(|| refuse("managed install target disappeared while opening"))?;
+    let current = state(guard.metadata())?;
+    if current["installed"].get(name) != expected || current["removed"].get(name).is_some() {
+        return Err(refuse("installation changed during automatic sync"));
+    }
+    // replace rechecks local bytes and session pins before staging, then
+    // records the prior tree and uses the usual atomic replacement journal.
+    replace(&guard, name, files, receipt)?;
+    Ok(())
+}
+
+/// Inventory checks must not re-read every installed tree per authored skill.
+pub(crate) fn is_installed(target: &Path, name: &str) -> Result<bool, ManagedError> {
+    let layout = InstallationLayout::open(target).map_err(ManagedError::Layout)?;
+    let Some(guard) = layout.lock(false).map_err(ManagedError::Layout)? else {
+        return Ok(false);
+    };
+    Ok(state(guard.metadata())?["installed"].get(name).is_some())
 }
 
 pub fn preview_remote(

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fresh trusted checkout only. The reviewed literal pin is not read from .gitmodules.
-# Source: Platform 89cc9b9b4be956610146c7e3aaebe875b60cc197, docs/component-distribution.md.
-PLATFORM_COMMIT=89cc9b9b4be956610146c7e3aaebe875b60cc197
+# Source: Platform cf856c4, docs/component-distribution.md.
+PLATFORM_COMMIT=cf856c40882b6c1ef34a207733b09c1fd5e8143b
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -27,27 +27,30 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --commit "$PLATFORM_COMMIT" \
   --component python-debian-version \
   --component python-json-pairs \
-  --manifest-sha256 c36331a24f6d1dc1f2fc49b6a8a82e6a62c72ce500ed71f43caffc50b31452cc
+  --manifest-sha256 344bb305502d960809c64adc3420309608080776fc89ff0987d30e8de11ba2d8
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle src/skillstore/web_assets/platform-ui --commit "$PLATFORM_COMMIT" \
   --component ui-theme \
-  --manifest-sha256 be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918
+  --manifest-sha256 43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle rust/src/product_app --commit "$PLATFORM_COMMIT" \
   --component rust-product-app --component rust-loopback-cookie --component rust-user-layout \
-  --manifest-sha256 bdc6812f1f9bcfa03f48b87ced6a6b1cc25b1438cd44b11ef785e314193040d0
+  --manifest-sha256 4c1f10fb4a5725638eed4509794a70dbff667c94d08c431c3d12dcc660c754d3
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle rust/src/platform_service --commit "$PLATFORM_COMMIT" \
   --component rust-user-service --component rust-systemd-literal \
   --component rust-service-control --component rust-service-systemd \
   --component rust-service-launchd \
-  --manifest-sha256 e9fb5813a5e10acd0e03b471ccd86091b2f266eec32a8893d75360fba4426790
+  --manifest-sha256 7571269365d0ef9c871dfe6c42c7b0d056bbd04477b678ff51ea62a9a10b747b
 # Only these exact repository-relative links; Cargo flattens them into regular
 # package files. The stable package contains the canonical assets directly.
-for entry in 'web_assets ../src/skillstore/web_assets' 'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do
+for entry in 'web_assets ../src/skillstore/web_assets' 'sync_sql ../src/skillstore/sync_sql' \
+  'host_plugins/hermes ../../plugins/skillstore-sync' \
+  'host_plugins/openclaw ../../integrations/openclaw/skillstore-sync' \
+  'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do
   read -r name target <<< "$entry"
   [[ -L "rust/$name" && "$(readlink "rust/$name")" == "$target" ]]
 done

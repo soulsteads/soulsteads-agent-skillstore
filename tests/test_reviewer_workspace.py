@@ -329,7 +329,7 @@ def test_browser_reviewer_administration_applies_each_decision_and_keeps_catalog
             browser_api.expect(page.get_by_text('Reviewed: 1.1.0', exact=True)).to_be_visible()
             page.get_by_label('Name or description').fill('agent-review')
             page.get_by_role('button', name='Apply filters', exact=True).click()
-            browser_api.expect(page.locator('#status')).to_have_text('1 skills found.')
+            browser_api.expect(page.locator('#status')).to_have_text('1 skill found.')
             browser_api.expect(page.get_by_role('heading', name='agent-review', exact=True)).to_be_visible()
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
             page.set_viewport_size({'width': 390, 'height': 844})

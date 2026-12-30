@@ -1,6 +1,14 @@
 # Skillstore GitHub release channels
 
+Routine PRs run the preflight. Use the manual package and parity workflows
+for Linux and macOS qualification. Dispatch the release-channel workflow to
+collect the platform archives for the selected channel before staging them
+for publication.
+
 ## Choose a channel
+
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
 
 The currently published stable Skillstore release is Python `v0.3.0`. The root installer follows the latest qualified stable GitHub release; the new native stable channel is selected only after its numeric release is published and matches the complete native manifest. Its wheel and source distribution continue to support
 Python 3.11 and later. The target-specific archive bundles wheels for
@@ -9,8 +17,8 @@ GitHub prerelease, then let stable continue to resolve as latest.
 
 | Channel | Bash command | Homebrew formula | Debian package | Executable |
 | --- | --- | --- | --- | --- |
-| Python compatibility (v0.3.0) | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel python --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
-| Rust preview | `curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel rust --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
+| Python compatibility (v0.3.0) | `bash install.sh --channel python --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore` | `soulsteads-agent-skillstore` | `soulsteads-skillstore`, `skillstore` |
+| Rust preview | `bash install.sh --channel rust --prefix /absolute/new-prefix` | `soulsteads-agent-skillstore-rust` | `soulsteads-agent-skillstore-rust` | `soulsteads-skillstore-rust` |
 
 Linux AMD64 and ARM64 Rust preview packages support glibc 2.39 and newer.
 The Bash and Homebrew installers reject older or unavailable glibc before

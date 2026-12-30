@@ -75,7 +75,7 @@ fn preset(harness: &str, scope: &str) -> Option<(&'static str, bool)> {
         ("claude-code", "project" | "profile") => Some((".claude/skills", true)),
         ("hermes", "profile")
         | ("openclaw", "project" | "profile")
-        | ("opencode" | "pi", "profile") => Some(("skills", true)),
+        | ("opencode" | "pi" | "soulsteads-harness", "profile") => Some(("skills", true)),
         ("opencode", "project") => Some((".opencode/skills", true)),
         ("soulsteads", "profile") => Some(("skills", false)),
         _ => None,

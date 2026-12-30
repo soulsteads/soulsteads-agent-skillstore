@@ -23,6 +23,9 @@ impl RpcError {
     pub fn forbidden(message: impl Into<String>) -> Self {
         Self::new(403, "permission_denied", message)
     }
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
+        Self::new(409, "conflict", message)
+    }
     pub fn internal() -> Self {
         Self::new(500, "error", "internal server error")
     }
@@ -327,6 +330,13 @@ pub(crate) fn native_http_dispatch(
         let actor = actor
             .as_ref()
             .ok_or_else(|| RpcError::forbidden("agent library requires a bearer token"))?;
+        // The native listener serves a single registry. Serialize its private
+        // SQLite operations, including browser requests. While a writer owns
+        // the rollback journal, a concurrent read would mistake it for an
+        // interrupted transaction. Closing the raw header check's descriptor
+        // can also release process-scoped SQLite locks held by another thread.
+        static LIBRARY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _library = LIBRARY.lock().map_err(|_| RpcError::internal())?;
         return tracked(root, location, version, actor, method, params);
     }
     match method {
@@ -500,9 +510,33 @@ fn tracked(
             .ok_or_else(|| RpcError::usage("invalid revision number"))
     };
     match method {
+        "tracked_agents"
+        | "tracked_groups"
+        | "tracked_group_status"
+        | "tracked_group_save"
+        | "tracked_group_delete" => {
+            if !operator {
+                return Err(RpcError::forbidden(
+                    "only the designated operator can manage agent sync",
+                ));
+            }
+            crate::tracked_sync::manage(root, &actor.actor, method, params)
+        }
+        "tracked_sync_exchange" | "tracked_sync_report" => {
+            if actor.kind != "agent" || optional(params, "owner")? != Some(actor.actor.as_str()) {
+                return Err(RpcError::forbidden(
+                    "sync requires the matching agent token",
+                ));
+            }
+            crate::tracked_sync::sync(root, owner()?, method, params)
+        }
         "tracked_access" => {
             known(method, params, &[])?;
             Ok(json!({"own": actor.kind == "agent", "operate": operator, "review": can_review()?}))
+        }
+        "tracked_sync_status" => {
+            known(method, params, &["owner"])?;
+            crate::tracked_sync::status(root, owner()?)
         }
         "tracked_profile" => {
             known(method, params, &["owner"])?;

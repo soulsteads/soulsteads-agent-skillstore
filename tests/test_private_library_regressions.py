@@ -1,6 +1,7 @@
 """Browser regressions for private Agent skills library behavior."""
 import base64
 import os
+import time
 
 import pytest
 
@@ -163,6 +164,16 @@ def test_owner_review_lost_receipt_needs_an_explicit_exact_retry(library_site, t
         browser.close()
 
 
+def wait_for_layout(page, predicate, arg=None):
+    # Poll once per paint. Playwright's wait_for_function compiles a string
+    # in the page, which is incompatible with the catalog's script policy.
+    deadline = time.monotonic() + 8
+    while not page.evaluate(predicate, arg):
+        if time.monotonic() >= deadline:
+            pytest.fail(f'Layout did not settle: {predicate}')
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(resolve))')
+
+
 @pytest.mark.parametrize('width,height,scale,submitted', [
     (320, 460, '', '2.3.4-' + 'a' * 115),
     (320, 460, 'text', '2.3.6'),
@@ -218,9 +229,9 @@ def test_review_receipt_keeps_keyboard_focus_visible_at_narrow_widths(
         if bounds['remainder']:
             scroll_y = page.evaluate('scrollY')
             page.keyboard.press('PageDown')
-            page.wait_for_function('y => scrollY > y', arg=scroll_y)
+            wait_for_layout(page, 'y => scrollY > y', scroll_y)
             page.keyboard.press('End')
-            page.wait_for_function("""() => document.activeElement.form.querySelector('[role=status]')
+            wait_for_layout(page, """() => document.activeElement.form.querySelector('[role=status]')
               .getBoundingClientRect().bottom <= innerHeight""")
             expect(button).to_be_focused()
         browser.close()
@@ -238,7 +249,14 @@ def test_owner_review_does_not_move_later_focus_or_update_reopened_history(libra
       window.fetch = async (url, args) => {
         const response = await original(url, args);
         if (JSON.parse(args?.body || '{}').method === 'tracked_submit')
-          await new Promise(resolve => { window.finishReview = resolve; });
+          await new Promise(resolve => {
+            document.body.dataset.reviewHeld = 'true';
+            window.finishReview = () => {
+              delete document.body.dataset.reviewHeld;
+              delete window.finishReview;
+              resolve();
+            };
+          });
         return response;
       };
     })();"""
@@ -246,16 +264,15 @@ def test_owner_review_does_not_move_later_focus_or_update_reopened_history(libra
         browser, page = open_library(pw, url, token, hold_response)
         form = open_review_request(page, 2)
         send_review_request(form, '1.2.1')
-        page.wait_for_function('() => window.finishReview !== undefined')
+        page.locator('body[data-review-held]').wait_for(state='attached')
         download = skill_card(page).get_by_role('button', name='Download revision').last
         download.focus()
         page.evaluate('() => window.finishReview()')
         expect(form.get_by_role('status')).to_contain_text('pending independent review')
         expect(download).to_be_focused()
 
-        page.evaluate('() => delete window.finishReview')
         send_review_request(form, '1.2.2')
-        page.wait_for_function('() => window.finishReview !== undefined')
+        page.locator('body[data-review-held]').wait_for(state='attached')
         submit = form.get_by_role('button', name='Submit for global review')
         expect(submit).to_be_focused()
         page.evaluate('() => scrollTo(0, 0)')
@@ -264,9 +281,8 @@ def test_owner_review_does_not_move_later_focus_or_update_reopened_history(libra
         expect(submit).to_be_focused()
         assert page.evaluate('scrollY') == 0
 
-        page.evaluate('() => delete window.finishReview')
         send_review_request(form, '1.2.3')
-        page.wait_for_function('() => window.finishReview !== undefined')
+        page.locator('body[data-review-held]').wait_for(state='attached')
         replacement = open_review_request(page, 1)
         version = replacement.get_by_label('Global version')
         version.focus()

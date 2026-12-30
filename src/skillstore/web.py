@@ -4,6 +4,9 @@ ROOT = Path(__file__).with_name('web_assets')
 ASSETS = {
     '/': ('index.html', 'text/html'),
     '/ui/app.js': ('app.js', 'text/javascript'),
+    '/ui/library.js': ('library.js', 'text/javascript'),
+    '/ui/agents.js': ('agents.js', 'text/javascript'),
+    '/ui/sync-issues.json': ('sync-issues.json', 'application/json'),
     '/ui/app.css': ('app.css', 'text/css'),
     '/ui/favicon.svg': ('favicon.svg', 'image/svg+xml'),
 }

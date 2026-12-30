@@ -264,7 +264,7 @@ pub(crate) fn register(
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "human owner already exists",
-            ))
+            ));
         }
         Err(rustix::io::Errno::NOENT) => {}
         Err(err) => return Err(err.into()),
@@ -324,7 +324,7 @@ pub(crate) fn verify(
     }
     let account = {
         let root = private_dir(root)?;
-        let _lock = lock(&root)?;
+        let _lock = read_lock(&root)?;
         let access = access_dir(&root)?;
         read_account(&access)?
     };
@@ -351,7 +351,7 @@ impl VerifiedHumanOwner {
     /// The ordinary bearer API and existing browser token sessions are untouched.
     pub(crate) fn current_actor(&self, root: &Path) -> io::Result<Actor> {
         let root = private_dir(root)?;
-        let _lock = lock(&root)?;
+        let _lock = read_lock(&root)?;
         let access = access_dir(&root)?;
         let account = read_account(&access)?;
         if self.store_id != account.store_id
@@ -533,6 +533,64 @@ mod tests {
         fs::write(fixture.root.join(".transaction.json"), b"fixture pending").unwrap();
         assert!(register(&fixture.root, &token, "Owner", PASSWORD).is_err());
         assert!(!fixture.owner_file().exists());
+    }
+
+    #[test]
+    fn owner_verification_and_revalidation_share_the_catalog_reader_lock() {
+        let fixture = Fixture::new();
+        let token = fixture.token("reviewer", "human", false, "reviewer");
+        register(&fixture.root, &token, "Owner", PASSWORD).unwrap();
+        let registry = crate::registry::Registry::open(&fixture.root).unwrap();
+        let reader = fs::File::open(fixture.root.join(".lock")).unwrap();
+        let _reader =
+            crate::platform::FlockGuard::acquire(reader, FlockOperation::NonBlockingLockShared)
+                .unwrap();
+        assert!(registry.list_skills(None, false).unwrap().is_empty());
+        let owner = verify(&fixture.root, "Owner", PASSWORD).unwrap().unwrap();
+        assert_eq!(
+            owner.current_actor(&fixture.root).unwrap().actor,
+            "reviewer"
+        );
+        // Token revocation still takes the exclusive writer lock.
+        assert_eq!(
+            revoke(&fixture.root, "reviewer").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(registry.list_skills(None, false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn owner_verification_and_revalidation_refuse_writer_and_pending_transaction() {
+        let fixture = Fixture::new();
+        let token = fixture.token("reviewer", "human", false, "reviewer");
+        register(&fixture.root, &token, "Owner", PASSWORD).unwrap();
+        let owner = verify(&fixture.root, "Owner", PASSWORD).unwrap().unwrap();
+        {
+            let root = private_dir(&fixture.root).unwrap();
+            let _writer = lock(&root).unwrap();
+            assert_eq!(
+                verify(&fixture.root, "Owner", PASSWORD)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::WouldBlock
+            );
+            assert_eq!(
+                owner.current_actor(&fixture.root).err().unwrap().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
+        let journal = fixture.root.join(".transaction.json");
+        fs::write(&journal, b"fixture pending").unwrap();
+        assert!(verify(&fixture.root, "Owner", PASSWORD).is_err());
+        assert!(owner.current_actor(&fixture.root).is_err());
+        assert_eq!(fs::read(&journal).unwrap(), b"fixture pending");
+        fs::remove_file(journal).unwrap();
+        assert!(verify(&fixture.root, "Owner", PASSWORD).unwrap().is_some());
+        assert_eq!(
+            owner.current_actor(&fixture.root).unwrap().actor,
+            "reviewer"
+        );
     }
 
     #[test]

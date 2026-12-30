@@ -1,4 +1,4 @@
 name: skillstore-sync
-version: 0.1.0
-description: Save enrolled skill changes to a private Skillstore library with optional pending review.
+version: 0.2.0
+description: Back up private skills and install approved catalog and group updates for this Hermes profile.
 author: Soulsteads

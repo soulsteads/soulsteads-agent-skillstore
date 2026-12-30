@@ -32,11 +32,19 @@ The helper refuses to replace another executable. For a separate evaluation, cho
 
 ### Move a Python registry
 
+Save the installer locally to use flags. Rerun the standard Bash installer to upgrade the CLI in `~/.soulsteads/bin`.
+The installer verifies the selected release and switches both CLI names together.
+A service using a private executable retains its original build. Follow the
+registry upgrade steps below before switching that service to the new release.
+
 Stop the old listener and all writers. Back up the entire private registry, including the token files and `agent-library`, before opening it with a new version. Test `soulsteads-skillstore --store /path/to/copy verify`, inspect existing revisions and compare the installed target's status against a copy first. Keep the old launcher and service definition available. Switch the listener only after verification. Reuse the same registry root and web settings. Browser users sign in again after restart.
 
 To return to the earlier version, stop the native listener, preserve newer state separately and point the old launcher at the untouched backup. Do not run two services against the same registry. See [native qualification and cutover](../rust/README.md#rehearse-a-bounded-registry-cutover).
 
 ## Install the stable release
+
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
 
 On Linux or macOS, run this as your own user. You will need Bash, `curl`, and `shasum`. The verified published Python v0.3.0 release also needs Python 3.11+, `uv`, and network access to the Python package index. A qualified native stable release uses `tar` and needs no Python or uv.
 
@@ -45,26 +53,31 @@ curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillst
 ```
 
 This selects the latest stable GitHub release, verifies its complete published checksum manifest and selected package, installs into your private directory, and links both command names into `~/.soulsteads/bin`. The verified v0.3.0 release is Python; the separate Rust preview is never selected by default. If that directory
-isn't on your PATH, follow the printed instruction. No registry, tokens,
-or background service are created by this command. For Homebrew and platform
-packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
+isn't on your PATH, follow the printed instruction. On a fresh Linux install
+from a terminal with a systemd user manager, press Enter to start a private
+registry as a background service. Enter `n` to run it in the foreground and
+press Ctrl+C to stop it. The installer shows the local catalog URL and the
+paths to the private token files. Installations without a terminal or user
+manager print setup guidance. Reruns preserve the registry and service
+configuration. A default update refuses to switch between Python and the native
+engine; select an explicit release after reviewing compatibility. For Homebrew and platform packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
 
 ### Select a version or build from source
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.3.0
+bash install.sh --version v0.3.0
 ```
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --source
+bash install.sh --source
 ```
 
-The first command explicitly selects the historical stable Python package. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling). Neither replaces an existing installation, starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
+The first command explicitly selects the historical stable Python package and can update an existing owned CLI installation. Review release compatibility before deliberately switching engines; this does not migrate registry data. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling) without replacing an existing installation. Neither starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
 
 To try the published native v0.4.0 Linux prerelease on a fresh installation, explicitly select it (requires `jq` while the release is incomplete):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --version v0.4.0
+bash install.sh --version v0.4.0
 ```
 
 The installer verifies its exact published prerelease metadata and the selected platform archive against `SHA256SUMS` and GitHub's uploaded asset digest. Unavailable platforms and missing or mismatched checksums are refused. The default remains the latest stable Python release until a complete native stable release is published.
@@ -83,7 +96,7 @@ To set up the actual private browser catalog and API as a Linux user service,
 run from a login session with systemd user services:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service
+bash install.sh --service
 ```
 
 ### Sign in to the new registry
@@ -104,7 +117,7 @@ window. The agent token is for submitting and installing skills.
 To prepare the registry and unit without starting systemd, run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --prepare-service
+bash install.sh --prepare-service
 ```
 
 Use the printed command when ready. To run
@@ -128,7 +141,7 @@ another copy of Skillstore:
 
 ```bash
 launcher="$(brew --prefix soulsteads-agent-skillstore)/bin/soulsteads-skillstore"
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --service --installed-cli "$launcher"
+bash install.sh --service --installed-cli "$launcher"
 ```
 
 Only the setup script is fetched. It checks the selected stable installation,
@@ -242,6 +255,8 @@ filenames and `:` in package metadata.
   Skillstore does not edit native configuration or grant execution permissions.
 - [Connect Hermes to a shared registry](usage.md#hermes-with-a-remote-registry-and-local-backups)
   over stdio MCP and enable private skills-only backups on the agent host.
+- [Set up automatic backups and reviewed updates](automatic-skill-sync.md)
+  for Hermes, OpenClaw, or Soulsteads Agent Harness in either source build.
 - [Use the native Hermes Skillstore plugin](usage.md#native-hermes-skillstore-plugin)
   to find, preview, and install reviewed skills without MCP.
 - [Submit skill updates through MCP](usage.md#contribute-a-skill-through-mcp)

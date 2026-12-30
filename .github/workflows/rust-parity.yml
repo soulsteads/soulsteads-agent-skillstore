@@ -1,41 +1,7 @@
 name: Skillstore Rust parity
 
 on:
-  pull_request:
-    paths:
-      - 'build.sh'
-      - 'install.sh'
-      - 'scripts/verify-install-fragments.sh'
-      - 'vendor/soulsteads-build/**'
-      - 'vendor/soulsteads-build.sha256'
-      - 'rust/**'
-      - 'src/skillstore/**'
-      - 'tests/conftest.py'
-      - 'tests/test_browser_ui.py'
-      - 'tests/test_management_browser.py'
-      - 'tests/test_native_profiles.py'
-      - 'tests/test_git_remote.py'
-      - 'scripts/qualify_release.py'
-      - 'rust/tests/qualify_system_manifest.sh'
-      - '.github/workflows/rust-parity.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'build.sh'
-      - 'install.sh'
-      - 'scripts/verify-install-fragments.sh'
-      - 'vendor/soulsteads-build/**'
-      - 'vendor/soulsteads-build.sha256'
-      - 'rust/**'
-      - 'src/skillstore/**'
-      - 'tests/conftest.py'
-      - 'tests/test_browser_ui.py'
-      - 'tests/test_management_browser.py'
-      - 'tests/test_native_profiles.py'
-      - 'tests/test_git_remote.py'
-      - 'scripts/qualify_release.py'
-      - 'rust/tests/qualify_system_manifest.sh'
-      - '.github/workflows/rust-parity.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -50,12 +16,12 @@ jobs:
     runs-on: ${{ matrix.platform }}
     timeout-minutes: 25
     env:
-      SKILLSTORE_CI_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      SKILLSTORE_CI_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           submodules: false
       - name: Verify pinned Platform source checkout
         shell: bash
@@ -64,8 +30,12 @@ jobs:
           bash scripts/verify-install-fragments.sh
       - name: Verify candidate checkout
         run: test "$(git rev-parse HEAD)" = "$SKILLSTORE_CI_REVISION"
-      - name: Check Python and Rust web assets match
-        run: diff -qr src/skillstore/web_assets rust/web_assets
+      - name: Check shared Python and Rust assets
+        run: |
+          diff -qr src/skillstore/web_assets rust/web_assets
+          diff -qr src/skillstore/sync_sql rust/sync_sql
+          diff -qr plugins/skillstore-sync rust/host_plugins/hermes
+          diff -qr integrations/openclaw/skillstore-sync rust/host_plugins/openclaw
       - name: Cache Cargo dependencies and build outputs
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -74,7 +44,7 @@ jobs:
           cache-bin: 'false'
           # Keep the candidate binaries built and tested from this checkout.
           cache-workspace-crates: 'false'
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build and test the Rust port
         working-directory: rust
         run: |
@@ -167,6 +137,11 @@ jobs:
           PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_browser_ui.py tests/test_management_browser.py tests/test_native_profiles.py
           PYTHONPATH="$PWD/src" python -B -m pytest -q --import-mode=importlib tests/test_desktop_session.py tests/test_reviewer_workspace.py tests/test_private_library_regressions.py tests/test_review_regressions.py tests/test_agent_library.py::test_browser_can_reach_all_tracked_pages
           PYTHONPATH="$PWD/src" python -B -m pytest -q tests/test_git_remote.py
+          export SKILLSTORE_SYNC_BINARY="$SKILLSTORE_TEST_NATIVE"
+          for registry in "$SKILLSTORE_SYNC_BINARY" ""; do
+            SKILLSTORE_TEST_NATIVE="$registry" PYTHONPATH="$PWD/src:$PWD/tests" python -B -m pytest -q \
+              tests/test_profile_sync.py tests/test_sync_groups.py tests/test_multi_agent_browser.py
+          done
       - name: Qualify the Linux Debian package and native container candidate
         if: runner.os == 'Linux'
         run: |

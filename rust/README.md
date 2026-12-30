@@ -92,7 +92,10 @@ Both backends use the single canonical browser asset directory
 `src/skillstore/web_assets/`, including the verified local Platform theme.
 The fixed `rust/web_assets` link is flattened by Cargo when packaging;
 package-level LICENSE and NOTICE are likewise included. No Git or Platform
-installation is needed at runtime. See the
+installation is needed at runtime. The CLI also embeds the canonical
+`src/skillstore/sync_sql` queries and the six host plugin files through
+`rust/sync_sql` and `rust/host_plugins`. Change each asset at its source.
+Rebuild the binary after edits. See the
 [component guide](../docs/platform-components.md) for the source and package
 verification commands. Run native/Python browser parity after changes.
 
@@ -162,7 +165,27 @@ without scanning the history.
 
 ### Exercise private sync and review receipts
 
-The `skillstore-sync` adapters can save explicitly allowed skill directories to
+Use **Agent skills → Set up an agent** in the dashboard for Hermes, OpenClaw
+or Soulsteads Agent Harness. The installed CLI can export the matching host
+plugin into a new directory, even when you copied just the binary.
+
+```sh
+skillstore-rust sync-plugin hermes /srv/atlas/plugins/skillstore-sync
+skillstore-rust sync-plugin openclaw /srv/claw/plugins/skillstore-sync
+skillstore-rust auto-sync --preview < request.json
+```
+
+The preview checks local backup candidates offline. Use
+`skillstore-rust auto-sync < request.json` with a manual sync request to
+run a real pass. Requests marked `"preview": true` always stay offline.
+
+Choose `profile_sync` for eligible existing and new private backups, newer
+reviewed catalog updates, filtered names and independently reviewed group
+delivery. The adapter uses `executable` directly. Harness invokes that CLI
+before new sessions when `[skills.sync]` is enabled. See the
+[configuration and recovery guide](../docs/automatic-skill-sync.md).
+
+For named enrollment the `skillstore-sync` adapters can save explicitly allowed skill directories to
 an agent's private tracked registry. An explicitly configured review version
 submits its exact saved revision as a pending review. Configure the adapter's
 `reconcile_command` as `["/absolute/path/to/soulsteads-skillstore", "auto-sync"]`
@@ -184,6 +207,19 @@ directory preparation, review policy, and journal compatibility.
 
 ### Check both reconciler implementations
 
+To test the multi-agent directory, profiles, plugin exports, and shared
+dashboard, build the debug binary, install pytest, PyYAML, Playwright and
+Chromium, then run from the repository root. Set `SKILLSTORE_TEST_SANDBOX_CHROMIUM`
+to the path of a sandbox-enabled Chrome installation where needed.
+
+```sh
+export SKILLSTORE_SYNC_BINARY="$PWD/rust/target/debug/skillstore-rust"
+for server in "" "$SKILLSTORE_SYNC_BINARY"; do
+  SKILLSTORE_TEST_NATIVE="$server" PYTHONPATH=src:tests python3 -B -m pytest \
+    tests/test_sync_groups.py tests/test_profile_sync.py tests/test_multi_agent_browser.py
+done
+```
+
 Run `python3 -B rust/tests/qualify_auto_sync.py --skillstore /absolute/path/to/soulsteads-skillstore`
 to verify both reconcilers against a fresh native registry. The check covers
 Hermes profile and OpenClaw profile/workspace scope, readback of supporting
@@ -198,6 +234,9 @@ base64 for portable `!!binary` fields rather than depending on legacy edge
 cases.
 
 ## Intentional differences in the candidate
+
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
 
 - Off-loopback HTTP listeners require `--private-read`. To share a registry, use
   client tokens and protect transport with TLS; the MCP HTTP listener stays on
@@ -231,7 +270,7 @@ The optional Hermes Python and OpenClaw JavaScript plugins still run inside thei
 The `rust-v0.2.0-beta.1` prerelease provides native archives for Linux AMD64
 and ARM64 and macOS ARM64 and Intel, plus Linux Debian packages.
 Both Linux architectures require glibc 2.39 or later. Use
-`curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash -s -- --channel rust --prefix /absolute/path/to/new-prefix` for a
+`bash install.sh --channel rust --prefix /absolute/path/to/new-prefix` for a
 checksum-verified install. Its only public command is
 `soulsteads-skillstore-rust`. Use a separate explicit `--store` for preview
 testing. Normal Python installation remains on the stable release. The

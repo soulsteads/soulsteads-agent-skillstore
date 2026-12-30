@@ -159,13 +159,16 @@ impl BrowserSessions {
 fn asset(path: &str) -> Option<StaticAsset> {
     const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
     let (bytes, content_type): (&[u8], &str) = match path {
-        "/" => (
-            include_bytes!("../web_assets/index.html"),
-            "text/html; charset=utf-8",
+        "/" => (include_bytes!("../web_assets/index.html"), "text/html"),
+        "/ui/app.js" => (include_bytes!("../web_assets/app.js"), "text/javascript"),
+        "/ui/library.js" => (
+            include_bytes!("../web_assets/library.js"),
+            "text/javascript",
         ),
-        "/ui/app.js" => (
-            include_bytes!("../web_assets/app.js"),
-            "text/javascript; charset=utf-8",
+        "/ui/agents.js" => (include_bytes!("../web_assets/agents.js"), "text/javascript"),
+        "/ui/sync-issues.json" => (
+            include_bytes!("../web_assets/sync-issues.json"),
+            "application/json",
         ),
         "/ui/app.css" => (
             concat!(
@@ -174,12 +177,9 @@ fn asset(path: &str) -> Option<StaticAsset> {
                 include_str!("../web_assets/app.css"),
             )
             .as_bytes(),
-            "text/css; charset=utf-8",
+            "text/css",
         ),
-        "/ui/favicon.svg" => (
-            include_bytes!("../web_assets/favicon.svg"),
-            "image/svg+xml; charset=utf-8",
-        ),
+        "/ui/favicon.svg" => (include_bytes!("../web_assets/favicon.svg"), "image/svg+xml"),
         _ => return None,
     };
     Some(StaticAsset {
@@ -319,17 +319,17 @@ mod tests {
         );
         assert_eq!(
             format!("{:x}", Sha256::digest(manifest)),
-            "be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918"
+            "43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a"
         );
         let pin: serde_json::Value = serde_json::from_slice(manifest).unwrap();
         assert_eq!(
             pin["source_commit"],
-            "89cc9b9b4be956610146c7e3aaebe875b60cc197"
+            "cf856c40882b6c1ef34a207733b09c1fd5e8143b"
         );
         assert_eq!(pin["components"]["ui-theme"]["file"], "theme.css");
         assert_eq!(pin["components"]["ui-theme"]["bytes"], theme.len());
         let css = asset("/ui/app.css").expect("existing stylesheet route");
-        assert_eq!(css.content_type, "text/css; charset=utf-8");
+        assert_eq!(css.content_type, "text/css");
         assert_eq!(css.csp, asset("/").unwrap().csp);
         assert_eq!(
             css.bytes,

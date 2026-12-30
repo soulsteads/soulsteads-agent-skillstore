@@ -172,6 +172,9 @@ def test_browser_routes_and_authentication():
             for path, content_type in [
                 ('/', 'text/html'),
                 ('/ui/app.js', 'text/javascript'),
+                ('/ui/library.js', 'text/javascript'),
+                ('/ui/agents.js', 'text/javascript'),
+                ('/ui/sync-issues.json', 'application/json'),
                 ('/ui/app.css', 'text/css'),
                 ('/ui/favicon.svg', 'image/svg+xml'),
             ]:
@@ -280,7 +283,7 @@ def test_shared_theme_assets_match_independent_public_pin():
 
     expected = {
         'platform-ui/theme.css': 'af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08',
-        'platform-ui/components.json': 'be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918',
+        'platform-ui/components.json': '43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a',
     }
     native = Path(__file__).resolve().parents[1] / 'rust/web_assets'
     if native.is_dir():
@@ -291,7 +294,7 @@ def test_shared_theme_assets_match_independent_public_pin():
         if native.is_dir():
             assert (native / name).read_bytes() == data
     pin = json.loads((web.ROOT / 'platform-ui/components.json').read_bytes())
-    assert pin['source_commit'] == '89cc9b9b4be956610146c7e3aaebe875b60cc197'
+    assert pin['source_commit'] == 'cf856c40882b6c1ef34a207733b09c1fd5e8143b'
     assert pin['components']['ui-theme']['bytes'] == 2187
     assert pin['components']['ui-theme']['file'] == 'theme.css'
 

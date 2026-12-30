@@ -189,6 +189,17 @@ impl RemoteClient {
         &self.location
     }
 
+    /// Protect a profile backup against an accidentally copied bearer in
+    /// file contents or a relative path, including non-text attachments.
+    pub(crate) fn contains_credential(&self, data: &[u8]) -> bool {
+        self.token.as_deref().is_some_and(|token| {
+            !token.is_empty()
+                && data
+                    .windows(token.len())
+                    .any(|part| part == token.as_bytes())
+        })
+    }
+
     /// JSON object parameters only; null values and local actor hints are never sent.
     pub fn call(&self, method: &str, params: Value) -> Result<Value, RemoteError> {
         self.call_with_response_limit(method, params, MAX_RPC_BYTES)

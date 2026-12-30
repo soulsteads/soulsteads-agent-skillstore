@@ -8,7 +8,9 @@ export HOME="$work/home with spaces" XDG_DATA_HOME="$work/data with spaces" XDG_
 export XDG_CACHE_HOME="$work/unavailable-cache" TMPDIR="$work/tmp"
 mkdir -p "$HOME" "$TMPDIR" "$work/fake-bin"
 touch "$XDG_CACHE_HOME"
-printf '#!/bin/sh\ntouch "$HOME/systemctl-called"\nexit 99\n' > "$work/fake-bin/systemctl"
+# A fresh CLI-only install may check whether a user manager exists. Simulate
+# an unavailable manager; mark and refuse every other service manager action.
+printf '#!/bin/sh\nif [ "$#" -eq 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]; then exit 1; fi\ntouch "$HOME/systemctl-called"\nexit 99\n' > "$work/fake-bin/systemctl"
 chmod +x "$work/fake-bin/systemctl"
 export PATH="$work/fake-bin:$PATH"
 unset UV_CACHE_DIR SKILLSTORE_STORE
@@ -56,11 +58,36 @@ if grep -Eq 'Ready registry:|Private demo directory:|Optional browser demo' "$wo
   printf '%s\n' 'Default installer unexpectedly ran the demo.' >&2
   exit 1
 fi
-if bash -s < "$installer" > "$work/reinstall.log" 2>&1; then
-  printf '%s\n' 'Default installer unexpectedly replaced the existing prefix' >&2
+# The standard installation may be updated; an identical published release
+# must succeed as a no-op rather than refuse or replace the owned launchers.
+alias="$HOME/.soulsteads/bin/skillstore"
+cli_target=$(readlink -- "$cli")
+alias_target=$(readlink -- "$alias")
+alias_payload=$alias_target
+[[ $alias_payload == /* ]] || alias_payload="${alias%/*}/$alias_payload"
+identity=$(ls -di -- "$cli" "$alias" "$cli_target" "$alias_payload")
+if command -v sha256sum >/dev/null; then
+  hash=(sha256sum)
+else
+  hash=(shasum -a 256)
+fi
+checksums=$("${hash[@]}" "$cli_target" "$alias_payload")
+printf 'keep fixture state\n' > "$service/reinstall-marker"
+entries=$(ls -A "$service")
+if ! bash -s < "$installer" > "$work/reinstall.log" 2>&1; then
+  cat "$work/reinstall.log" >&2
+  printf '%s\n' 'Identical default reinstall did not succeed' >&2
   exit 1
 fi
+grep -F 'already installed' "$work/reinstall.log" >/dev/null
+[[ $(readlink -- "$cli") == "$cli_target" && $(readlink -- "$alias") == "$alias_target" ]]
+[[ $(ls -di -- "$cli" "$alias" "$cli_target" "$alias_payload") == "$identity" ]]
+[[ $("${hash[@]}" "$cli_target" "$alias_payload") == "$checksums" ]]
+[[ $(cat "$service/reinstall-marker") == 'keep fixture state' && $(ls -A "$service") == "$entries" ]]
+[[ -z $(ls -A "$TMPDIR") && ! -e $XDG_CONFIG_HOME && ! -e $HOME/systemctl-called ]]
+[[ ! -e $service/registry && ! -e $service/local-agent.token && ! -e $service/local-reviewer.token ]]
 "$cli" --help >/dev/null
+"$alias" --help >/dev/null
 bash -s -- --demo < "$installer" > "$work/demo.log"
 grep -F 'Optional browser demo' "$work/demo.log" > /dev/null
 grep -F 'Ready registry:' "$work/demo.log" > /dev/null
@@ -113,4 +140,4 @@ if [[ $(uname -s) == Linux && $EUID != 0 ]]; then
   [[ ! -e $XDG_DATA_HOME && ! -e $HOME/.local/bin ]]
   printf '%s\n' 'Verified: new configuration and bin roots, old defaults untouched.'
 fi
-printf '%s\n' 'Verified: durable stable CLI, no default demo/service, no replacement, explicit demo works.'
+printf '%s\n' 'Verified: durable stable CLI, no default demo/service, identical reinstall is a no-op, explicit demo works.'
