@@ -116,10 +116,13 @@ class Manager:
         for entry in cfg['principals']:
             subject = UUID(entry['subject'])
             account = entry['account']
-            if (set(entry) != {'subject', 'account'} or subject.int == 0 or subject in self.accounts
+            role = entry.get('role')
+            if (set(entry) - {'subject', 'account', 'role'} or subject.int == 0
+                    or (role is not None and (not isinstance(role, str) or not name.fullmatch(role)))
+                    or (subject, role) in self.accounts
                     or not name.fullmatch(account) or account in self.accounts.values()):
                 raise ValueError('invalid Manager principal mapping')
-            self.accounts[subject] = account
+            self.accounts[subject, role] = account
         self.ssl = ssl.create_default_context(cadata=cfg.get('ca_pem'))
 
     def _post(self, path, **params):
@@ -146,12 +149,16 @@ class Manager:
             self.limit.release()
 
     def _resolve(self, token):
-        info = self._post('introspect', token=token)
+        fields = {'role_protocol': '1'} if any(role for _, role in self.accounts) else {}
+        info = self._post('introspect', token=token, **fields)
         _require(info.get('active') is True and info.get('iss') == self.config['issuer']
                  and info.get('team') == self.config['team'] and info.get('aud') == self.config['client_id']
                  and isinstance(info.get('exp'), int) and info['exp'] > time())
         try:
-            return UUID(str(info.get('sub')))
+            key = UUID(str(info.get('sub'))), info.get('product_role')
+            _require(key[1] is None or isinstance(key[1], str))
+            _require(key in self.accounts, 403)
+            return key
         except ValueError:
             raise Failure(401) from None
 

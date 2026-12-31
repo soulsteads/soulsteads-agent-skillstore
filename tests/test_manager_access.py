@@ -67,7 +67,7 @@ def test_introspection_requires_pinned_issuer_audience_team_and_expiry(profile, 
     claims = dict(active=True, iss=cfg['issuer'], aud=cfg['client_id'], team=cfg['team'],
                   sub=cfg['principals'][0]['subject'], exp=4102444800)
     monkeypatch.setattr(client, '_post', lambda *args, **kwargs: claims)
-    assert str(client._resolve('test')) == claims['sub']
+    assert str(client._resolve('test')[0]) == claims['sub']
     for field, invalid in dict(active=False, iss='manager.other', aud='another', team='other',
                                sub='invalid', exp=1).items():
         previous, claims[field] = claims[field], invalid
@@ -107,3 +107,27 @@ def test_invalid_profile_releases_listener(profile):
     path.chmod(0o600)
     with make_server(root, port=port):
         assert failure.value is not None
+
+
+def test_role_specific_accounts_never_fall_back(profile, monkeypatch):
+    path, cfg = profile
+    subject = cfg['principals'][0]['subject']
+    cfg['principals'] = [dict(subject=subject, role=r, account='alex-' + r)
+                         for r in ('viewer', 'operator')]
+    path.write_text(json.dumps(cfg))
+    client = managed.load(path.parent)
+    claims = dict(active=True, iss=cfg['issuer'], aud=cfg['client_id'], team=cfg['team'],
+                  sub=subject, exp=4102444800, product_role='viewer')
+
+    def reply(path, **kwargs):
+        assert path == 'introspect' and kwargs['role_protocol'] == '1'
+        return claims
+    monkeypatch.setattr(client, '_post', reply)
+    original = client._resolve('test')
+    assert client.accounts[original] == 'alex-viewer'
+    claims['product_role'] = 'operator'
+    assert client._resolve('test') != original
+    for role in ('owner', None, []):
+        claims['product_role'] = role
+        with pytest.raises(managed.Failure):
+            client._resolve('test')
